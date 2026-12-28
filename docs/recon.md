@@ -636,6 +636,7 @@ Ghidra (`scripts/recon/decomp`) and capstone on the functions below, the ux2sys 
 table; emulator probe `scripts/recon/hr_probe.py` (frames in `runs/hr/`, not tracked). The emulator has no PPG
 model, so every reading here is a synthetic value written with gdb. API built on this: `docs/abi-1.4.md`, "Heart
 rate". Heart-rate values are personal data: never log, commit or report a real one.
+Background periods, day records, stress, SpO2, sleep and activity: `docs/recon-health.md`.
 
 | Item | Value | Confidence |
 |---|---|---|
@@ -1526,7 +1527,7 @@ Ghidra on the view manager's post `0x1018CDF4`, the composer `0x1010184C`/`0x101
 | Cost | the same swipes in the emulator: 14.9 posts/s on average without the hook, 13.7 with it | medium (one run) |
 | Not checked | a real watch: the third layer and the copy's cost at the panel's frame rate, and stale CPU cache lines over what the GPU drew | — |
 
-## figOS firmware, stage 1 (docs/specs/2026-12-19-figos-firmware-design.md)
+## figOS firmware, stage 1
 
 Emulator probes 2026-12-19 on the FMC `app-wp2.bin` (stub 15) with the view table copy edited by hand: the clock's
 record (view `0x10`) replaced by the stub's own (`wp2_view_proc`), so the loader stands where the face was. Tools:
@@ -1622,7 +1623,7 @@ emulator's full OTA.
 ## figOS firmware, phone link and messages
 
 figOS shows the phone's Bluetooth link in its quick settings and Settings (Wi-Fi is gone from its UI) and the phone's
-notifications as its own. The shell reads both straight from the stock's RAM (`firmwares/figos/shell/src/main.rs`
+notifications as its own. The shell reads both straight from the stock's RAM (the fmctools/figOS fork, `boards/wp2/`:
 `wp2_phone_link`, `wp2_note`, `wp2_message`). Addresses for JX402 `1.0.0.73`.
 
 | What | Finding | Confidence |
@@ -1647,6 +1648,7 @@ Stub 25 (fw/wp2-stub/src/settings.rs, key.rs). Emulator, JX402 1.0.0.73.
 | Order | 0 Watch face settings, 1 App view, 2 Display & Brightness, 3 Sounds, 4 Return to watch, 5 Do Not Disturb, 6 Quick Gestures, 7 Haptic, 8 Workout detection, 9 Language, 10 System Menu, 11 User Guide, 12 About | high (emulator) |
 | Our row | 14th, below About, with row 0's watch icon. Its subtitle is `StubRam.pick_name`, read from `dbl.cfg` at layout. The loader's pop back lays Settings out again, so the subtitle is fresh | high (emulator) |
 | "Hidden apps" | 15th row, Cinder and Ember from stub 43, with row 1's icon (App view): docs/firmwares.md "Hidden apps" | high (emulator) |
+| "Activity" | between them in Ember from stub 50, with row 8's icon (Workout detection). It opens our screen in the place of the deleted view `0x8F` (`breath_result_view`); a right swipe leads back, the crown to the face, as from the stock pages | high (emulator) |
 | Double press | the launcher key callback (literal `0x1005E170` → `0x1005DB09`) gets `0x04000001` only when no view took it. A second press within 400 ms → `launch = slot + 1`, `OPEN_VIEW(0xF0)`. The first press stays the stock's (face → app list, else the clock) | high (emulator) |
 
 From stub 36 the byte may be an action (`layout::DOUBLE_ACTIONS`): ux2sys `0x4E` 1 / 2 (play / pause, by `0x4D`), the
@@ -1704,9 +1706,41 @@ JX402 1.0.0.73, Ghidra on a scratch copy of the project, then the emulator (2026
 | Face slots | The editor's "Function" page (view `0xDB`, faces with bit 2 in the entry's `+4`). A slot's frame is an item of type 8 in the face's file, a picture (`TRUE_COLOR_ALPHA`): `0x111` a red rectangle 450 × 228, `0x118` a red ring 134 × 134. `0x100DD5AC` makes it a clickable `simple_img`: `bl 0x1005A02C` at `0x100DD9DC` gives it the picture, the literal `0x100DDA68` is its SHORT_CLICKED callback (`0x100DDEC1`), which opens the list. The page draws the face at 0.68 of its size | high (emulator) |
 | Picture thread | `res_…`, 1256 B of stack: 548 never used on Cinder after a walk through settings, 292 with a file read in the picture hook | high (emulator) |
 | On and off pictures | by place in `bt_watch.res` from 1 (word 1 of the list's record): switch on 610, 1564, off 611, 1565; ticked circle 336, 593, 612, empty 594, 613. The on ones are one white with alpha, 3 bytes a pixel | high (emulator) |
+| App and Settings icons | by the same place: app list and Grid 544 to 568, 96 x 96 (the list's order, but 565 Cycles, 566 Reminder, 567 World clock, 568 Active Score); Settings 577 to 588 and 590 (Workout detection), 40 x 40; all RGB565 with alpha. The Watch 3 Pro's list has 851 to 880, one byte a pixel, most of them | high (emulator) |
 | Transitions | style property `0x67` = `{u16 *props (0 ends it), user_data, path_cb, time, delay}` works on states; `lv_obj_get_style_prop(obj, part, prop) 0x101C6E07`; clip corner is `0x17` and cuts children | high (emulator) |
 | Gradient | `bg_grad_*` (`0x22`..`0x25`) goes to hardware: the emulator stops at a write to `0x40070504`. Not tried on a watch, not used | high (emulator) |
 | Not checked | a real watch: drawing speed, colours, how smooth the motion is | — |
+
+## Activity rings (Ember, stub 49)
+
+JX402 1.0.0.73 (Ghidra) and jx402_08 1.0.1.77 (disassembly), then the emulator with made-up totals (2026-12-28). A ring's color is an
+sRGB word turned into RGB565 where it is used; `RING_WORDS`, `RING_MOVW` and `WP3_RING_WORDS` in `src/wp2apps/firmware.py` have every
+place.
+
+| Item | Watch Pro 2 | Watch 3 Pro | Confidence |
+|---|---|---|---|
+| Rings | views `0x78`, `0x79`, layout `0x10081C95`, one ring `0x10081BE4(parent, sRGB, size)`: calories `0xFB471F`, exercise `0xE3E1E6`, stand `0xABABAF`; the rest of the ring `0x2966` | the same views, layout `0x10076819`, refresh `0x10076371`, three words at `0x1021A1F8` (stand `0x777777`); the rest `0x18C3` | high (emulator) |
+| Cards | widget `0x5D`: rings `0x1009BD54`, the same three words again, the rest `0x5AEC`; its numbers `movw r1` | card `0x112`: words at `0x1021A420`, numbers `0x100799A4`, `AC`, `B0`; card `0x108`: numbers `0x1021A4DC`, arcs `0x1021A4BC`, in the order calories, stand, exercise | high (emulator) |
+| When a card shows | | card list values (table `0x102352D6`): `0x21` is card `0x112`, in the stock list; `0x18` is card `0x108`, not in it, so only a list from the phone brings it up | high (table), phone app not checked |
+| Icons | `bt_watch.res` 537, 538, 539, RGB565 without alpha on black | 818, 819, 820 (in a circle), on card `0x112` 836, 837, 838 and the dots 839, 840, 841; 821 to 823, black, go on a filled ring | high (emulator) |
+| Totals | `0x3800ACDC` (ux2sys `0x15`): `+0x198` exercise minutes, `+0x1A4` kcal, `+0x1B0` u8 stand | `0x3800E1AC`, the same offsets; goals `0x3800A548` (ux2sys `0x36`) | high |
+| Not checked | a real watch | | — |
+
+## Activity screen (Ember, stub 50, header 25)
+
+JX402 1.0.0.73, disassembly, then the emulator with made-up totals (2026-12-28; tests/test_activity_e2e.py). Our proc:
+`fw/wp2-stub/src/activity.rs`, its geometry `fw/wp2-core/src/rings.rs`.
+
+| Item | Value | Confidence |
+|---|---|---|
+| View | `0x79` (record `0x10000938`), presenter `0x10081DF5`; `0x78`, presenter `0x10081DD9`, is the same screen with something more, left to the stock | high |
+| Opened | from the app lists by `0x10081319` = `0x101D7EF8(vlist, 0x79)`: a view cache of `0x79` on, a swipe up goes to `0x7A` steps, `0x7B` calories, `0x7C` exercise. `OPEN_VIEW(0x79)` opens it alone | high (emulator) |
+| Refresh | `0x10081AA4`: totals `0x15` as above; goals `0x33`: `+0` steps, `+8` kcal, `+0xC` exercise, `+0x18` u8 stand. Without a timer: ours fills in at FOCUS and PAINT | high |
+| Looks | from jx402_08: view `0x79`, stadiums 460, 380 and 300 wide, 36 thick; card `0x108`, three arcs of 135 degrees, 230 across, 50 thick, and the steps: ten segments of 16 degrees, 18 apart, 42 thick, from 316 degrees, one lit for each full tenth of the goal, with a 13 px bright rim | high (emulator) |
+| Round ends | `arc_rounded` rounds the end's middle towards the arc's, so it stands up to 2 px too far in; ours are circles of their own (`turn` in rings.rs) | high (emulator) |
+| Style ids | `border_width` `0x32`, `arc_width` `0x50`, `arc_rounded` `0x51`, `arc_opa` `0x53`, `pad_left` `0x12`, `img_opa` `0x46`, `img_recolor` `0x47`, `img_recolor_opa` `0x48` | high (emulator) |
+| Widgets with an icon | grey, wide: 7 calories, 13 stand, 19 exercise; grey, round: 8, 14, 20; round, filled with the accent: 11, 17, 23. All share the 40 x 40 pictures `bt_watch.res` 8, 9, 327, 328, so ours recolors the object: child 0 of child 0 of the widget's container (`ctx + 0x10`), child 1 for 13, whose chart comes first. What the creates return is no sign of success. `RING_WGTS` in `src/wp2apps/firmware.py` | high (emulator) |
+| Not checked | a real watch | — |
 
 ## Music screen (Ember, stub header 24)
 
