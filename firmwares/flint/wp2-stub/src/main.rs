@@ -1,10 +1,8 @@
 #![no_std]
 #![no_main]
 
-use wp2_stub::{accent, applist, card, font, frame, fx, music, music_widget, scrollbar, settings, shade, swipe, view, StubHeader};
+use wp2_stub::{accent, activity, activity_menu, applist, card, font, frame, fx, music, music_widget, scrollbar, settings, shade, swipe, StubHeader};
 
-// Flint on the Watch Pro 2: Ember's shell (firmwares/ember/wp2-stub) with Phone Call and
-// Exercise + Exercise Records restored (rows 0, 1 and 11 below; Exercise's .ajs videos stay out of res_e).
 // Stock apps that stay, by their index in the stock table (docs/firmwares.md, "Stock app list"):
 // 0 Exercise, 1 Exercise Records, 2 Heart Rate, 3 Blood Oxygen, 4 Active Score, 5 Activity, 6 Sleep, 7 Stress,
 // 11 Phone Call, 12 Music, 17 Stopwatch, 18 Timers, 19 Alarms, 23 Find My Phone, 24 Settings
@@ -15,11 +13,12 @@ const KEEP: [u8; 15] = [0, 1, 2, 3, 4, 5, 6, 7, 11, 12, 17, 18, 19, 23, 24];
 static HEADER: StubHeader = StubHeader {
     applist_layout: layout,
     applist_grid_layout: grid,
-    // "Hidden apps" in the stock Settings: the stock apps a long press in the list hid (wp2_core::hidden)
-    settings_layout: Some(settings::wp2_settings_layout_hidden),
+    // "Hidden apps" in the stock Settings: the apps a long press in the list hid (wp2_core::hidden)
+    // and "Activity", how our Activity looks
+    settings_layout: Some(settings::wp2_settings_layout_activity),
     // the cards drop the widgets and views of the deleted stock apps (firmware.toml drop_views, keep_widgets)
     cards_read: Some(card::wp2_cards_read),
-    gone_view: Some(view::wp2_gone_view),
+    gone_view: Some(activity_menu::wp2_gone_view),
     // a right drag from the left edge moves the stock view with the finger (docs/recon.md "Cinder: interactive back
     // swipe")
     gesture: Some(&swipe::GESTURE),
@@ -43,6 +42,9 @@ static HEADER: StubHeader = StubHeader {
     // and its player in place of the stock music screen and widget
     music: Some(music::wp2_music),
     music_widget: Some(&music_widget::WIDGET),
+    // the Watch 3 Pro's Activity rings
+    activity: Some(activity::wp2_activity),
+    ring_widget: Some(activity::wp2_ring_widget),
     ..wp2_stub::HEADER
 };
 
