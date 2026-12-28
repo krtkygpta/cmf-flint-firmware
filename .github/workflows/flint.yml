@@ -1,0 +1,105 @@
+# Flint build + release (this repo only; upstream's FMC workflow is not used here).
+#
+# Builds the loader (v9 default from scripts/build-fw) and the Flint firmware for both watches, runs the
+# host tests, verifies the images, and publishes a draft release per build carrying:
+#   fw-flint-wp2.bin / fw-flint-wp3.bin      full OTA images (loader v9 inside res_e on WP2)
+#   fw-actions-flint-wp2.bin / -wp3.bin      TEMP-only images for `cmf-watch-utils ota actions`
+#   loader-v9.wp2app                         standalone App Loader (flash it on its own if you only
+#                                            need the loader update; v9 = ongoing chip + hidden apps)
+# Binaries are release assets only, never committed (AGENTS.md rule 2).
+#
+# Triggers: push to main touching the firmware/loader sources, the sync-ember dispatch (every upstream
+# Ember commit), and manual runs. Re-runs of the same commit replace the draft's assets in place.
+name: Flint build
+
+on:
+  push:
+    branches: [main]
+    paths: [fw/**, firmwares/**, scripts/build-fw, .github/workflows/flint.yml]
+  repository_dispatch:
+    types: [sync-ember]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: flint-build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # External tool only (AGPL): the stock firmware files fwkit/wp2apps patch; pinned like upstream CI.
+      - uses: actions/checkout@v4
+        with:
+          repository: arnav-kr/cmf-watch-utils
+          ref: 0f768dc371dbb15a09ec34c4189e128c83f22e74
+          path: cmf-watch-utils
+      - name: Stock firmware (LFS, these files only)
+        working-directory: cmf-watch-utils
+        run: |
+          git lfs pull --include dumps/binaries/firmware/JX402_V1.0.0.73.bin
+          sha256sum dumps/binaries/firmware/JX402_V1.0.0.73.bin | grep -q '^30903fc8'
+      - uses: actions/checkout@v4
+        with:
+          repository: arnav-kr/cmf-watch-utils
+          ref: b3a987a399d0ab180fec26880b334f5dcd5341a7
+          path: cmf-watch-utils-wp3
+          sparse-checkout: dumps/binaries/firmware
+      - name: Stock firmware, Watch 3 Pro (LFS, this one file only)
+        run: |
+          f=dumps/binaries/firmware/JX402_w3pro_V1.0.1.77.bin
+          (cd cmf-watch-utils-wp3 && git lfs pull --include "$f")
+          sha256sum "cmf-watch-utils-wp3/$f" | grep -q '^cf381188'
+          cp "cmf-watch-utils-wp3/$f" "cmf-watch-utils/$f"
+      - uses: astral-sh/setup-uv@v6
+      - name: Rust
+        run: |
+          rustup target add thumbv7em-none-eabi
+          rustup component add llvm-tools
+          echo "$(rustc --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin" >> "$GITHUB_PATH"
+          cargo install resvg --locked
+      - name: Tests (firmware patcher subsets that gate every build)
+        env:
+          CMF_WATCH_UTILS: ${{ github.workspace }}/cmf-watch-utils
+        run: |
+          uv run --locked python -m unittest tests.test_firmware tests.test_package tests.test_cards
+      - name: Build Flint (loader v9 + both watches)
+        env:
+          CMF_WATCH_UTILS: ${{ github.workspace }}/cmf-watch-utils
+        run: |
+          stub=$(grep -oP 'STUB_VERSION: u32 = \K\d+' fw/wp2-core/src/layout.rs)
+          scripts/build-fw flint --ota --version-code $((0x10000 + stub))
+          test -f target/flint/fw-wp2.bin
+          test -f target/flint/fw-wp3.bin
+          test -f target/loader.wp2app
+          uv run --locked wp2apps ota-image --app target/flint/app-wp2.bin --model wp2 \
+            --output target/flint/fw-actions-wp2.bin --version-code $((0x10000 + stub)) --temp-only
+          uv run --locked wp2apps ota-image --app target/flint/app-wp3.bin --model wp3 \
+            --output target/flint/fw-actions-wp3.bin --version-code $((0x10000 + stub)) --temp-only
+          cp target/loader.wp2app loader-v9.wp2app
+          cp target/flint/fw-wp2.bin fw-flint-wp2.bin
+          cp target/flint/fw-wp3.bin fw-flint-wp3.bin
+          cp target/flint/fw-actions-wp2.bin fw-actions-flint-wp2.bin
+          cp target/flint/fw-actions-wp3.bin fw-actions-flint-wp3.bin
+          sha256sum fw-flint-wp2.bin fw-flint-wp3.bin fw-actions-flint-wp2.bin fw-actions-flint-wp3.bin loader-v9.wp2app
+      - name: Publish draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          SHA=$(git rev-parse --short=7 HEAD)
+          TAG="flint-${SHA}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" fw-flint-wp2.bin fw-flint-wp3.bin fw-actions-flint-wp2.bin fw-actions-flint-wp3.bin loader-v9.wp2app --clobber
+            echo "updated draft release $TAG"
+          else
+            gh release create "$TAG" fw-flint-wp2.bin fw-flint-wp3.bin fw-actions-flint-wp2.bin fw-actions-flint-wp3.bin loader-v9.wp2app \
+              --draft --title "Flint $SHA" \
+              --notes "Auto-built Flint from ${GITHUB_SHA} (see the commit). Full images carry loader v9 in res_e; loader-v9.wp2app flashes the loader on its own. WP2: Phone Call + Exercise (no .ajs) + 10% vibration ladder. WP3: Phone Call only (not hardware-tested)."
+            echo "created draft release $TAG"
+          fi

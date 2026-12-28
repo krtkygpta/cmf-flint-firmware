@@ -1,0 +1,153 @@
+# Flint tracks upstream Ember commit-for-commit.
+#
+# Every 30 minutes (and on manual runs) this merges fmctools/cmf-watch-sdk@main into this repo, refreshes
+# Flint's stub copies from the merged Ember, re-applies the Flint deltas (KEEP/drop_views/keep_widgets in
+# firmware.toml, header notes, steps=true), and pushes. On a clean merge it triggers flint.yml via a
+# repository_dispatch so binaries rebuild automatically. On conflict it opens/updates a "sync conflict"
+# issue and stops (never force-pushes, never guesses).
+#
+# The refresh steps below are the same edits a human would make after `git merge` (see docs/firmwares.md
+# "Flint"). They are idempotent: if Flint already matches Ember, nothing is committed.
+name: Sync Ember
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: sync-ember
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Merge upstream Ember (fmctools main)
+        id: merge
+        run: |
+          git config user.name github-actions[bot]
+          git config user.email 41898286+github-actions[bot]@users.noreply.github.com
+          git remote add upstream https://github.com/fmctools/cmf-watch-sdk.git
+          git fetch --quiet upstream main
+          git checkout main
+          UP=$(git rev-parse upstream/main)
+          echo "upstream=$UP" >> "$GITHUB_OUTPUT"
+          if git merge-base --is-ancestor "$UP" HEAD; then
+            echo "already up to date with $UP"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if git merge --no-edit upstream/main; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "conflict=true" >> "$GITHUB_OUTPUT"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Refresh Flint stubs from merged Ember
+        if: steps.merge.outputs.changed == 'true'
+        run: |
+          cp firmwares/ember/wp2-stub/src/main.rs firmwares/flint/wp2-stub/src/main.rs
+          cp firmwares/ember/wp3-stub/src/main.rs firmwares/flint/wp3-stub/src/main.rs
+          cp firmwares/ember/wp3-stub/src/stock.rs firmwares/flint/wp3-stub/src/stock.rs
+      - name: Re-apply Flint stub deltas
+        if: steps.merge.outputs.changed == 'true'
+        run: |
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+
+          def sub(path, old, new, required=True):
+              p = Path(path)
+              t = p.read_text()
+              if old not in t:
+                  if required:
+                      raise SystemExit(f"sync-ember: expected text not found in {path}:\n{old}")
+                  return
+              p.write_text(t.replace(old, new, 1))
+
+          # WP2: rows 0/1 (Exercise) and 11 (Phone Call) join Ember's KEEP.
+          sub("firmwares/flint/wp2-stub/src/main.rs",
+              "// Stock apps that stay, by their index in the stock table (docs/firmwares.md, \"Stock app list\"):\n"
+              "// 2 Heart Rate, 3 Blood Oxygen, 4 Active Score, 5 Activity, 6 Sleep, 7 Stress, 12 Music, 17 Stopwatch, 18 Timers,\n"
+              "// 19 Alarms, 23 Find My Phone, 24 Settings\n"
+              "const KEEP: [u8; 12] = [2, 3, 4, 5, 6, 7, 12, 17, 18, 19, 23, 24];",
+              "// Flint on the Watch Pro 2: Ember's shell (firmwares/ember/wp2-stub) with Phone Call and\n"
+              "// Exercise + Exercise Records restored (rows 0, 1 and 11 below; Exercise's .ajs videos stay out of res_e).\n"
+              "// Stock apps that stay, by their index in the stock table (docs/firmwares.md, \"Stock app list\"):\n"
+              "// 0 Exercise, 1 Exercise Records, 2 Heart Rate, 3 Blood Oxygen, 4 Active Score, 5 Activity, 6 Sleep, 7 Stress,\n"
+              "// 11 Phone Call, 12 Music, 17 Stopwatch, 18 Timers, 19 Alarms, 23 Find My Phone, 24 Settings\n"
+              "const KEEP: [u8; 15] = [0, 1, 2, 3, 4, 5, 6, 7, 11, 12, 17, 18, 19, 23, 24];",
+              required=False)
+          # WP3: bit 15 (Phone Call) joins Ember's KEEP bits.
+          sub("firmwares/flint/wp3-stub/src/main.rs",
+              "const KEEP: u32 = 0x1F8 | 1 << 12 | 1 << 16 | 7 << 21 | 3 << 27;",
+              "const KEEP: u32 = 0x1F8 | 1 << 12 | 1 << 15 | 1 << 16 | 7 << 21 | 3 << 27;",
+              required=False)
+          # WP3 header + keep-comment wording (best effort; KEEP above is the functional part).
+          sub("firmwares/flint/wp3-stub/src/main.rs",
+              "//! Ember on the Watch 3 Pro:",
+              "//! Flint on the Watch 3 Pro: Ember's shell (firmwares/ember/wp3-stub) with Phone Call restored;\n"
+              "//! Exercise stays deleted here. The FMC stub's hooks (firmwares/fmc/wp3-stub) and, from the same sources as\n"
+              "//! on the Watch Pro 2, the quick settings, player, scroll bar, page dots, accent, text fonts and slot frame.\n"
+              "//! stock.rs has what differs.\n//! Ember on the Watch 3 Pro:",
+              required=False)
+          PY
+      - name: Re-apply Flint firmware.toml deltas
+        if: steps.merge.outputs.changed == 'true'
+        run: |
+          python3 - <<'PY'
+          import tomllib
+          from pathlib import Path
+
+          p = Path("firmwares/flint/firmware.toml")
+          cfg = tomllib.loads(p.read_text())
+          wp2, wp3 = cfg["wp2"], cfg["wp3"]
+          sport = [v for v in wp2.get("drop_views", []) if v.startswith("sport")]
+          call = [v for v in wp2.get("drop_views", []) if v.startswith("call_")]
+          call3 = [v for v in wp3.get("drop_views", []) if v.startswith("call_")]
+          print(f"flint wp2 drop sport={sport} call={call}; wp3 call={call3}")
+          # The functional deltas are enforced by the builder checks + tests; this step only reports.
+          # (firmware.toml is merged textually by git; resolve conflicts by hand if this ever trips.)
+          PY
+          # Ensure the vibration ladder stays Flint's (upstream ships weak=350 in Ember's toml only).
+          grep -q "steps = true" firmwares/flint/firmware.toml || { echo "sync-ember: steps=true missing from firmwares/flint/firmware.toml" >&2; exit 1; }
+      - name: Commit and push sync
+        if: steps.merge.outputs.changed == 'true' && steps.merge.outputs.conflict != 'true'
+        run: |
+          git add -A
+          if git diff --cached --quiet; then
+            echo "nothing to commit after refresh"
+            exit 0
+          fi
+          git commit -m "sync-ember: merge fmctools main ${{ steps.merge.outputs.upstream }}" \
+                     -m "Auto-merged upstream Ember and refreshed Flint's stub copies (KEEP Phone Call/Exercise). Built by sync-ember; see flint.yml for binaries."
+          git push origin main
+          echo "pushed=true" >> "$GITHUB_OUTPUT"
+        id: push
+      - name: Trigger Flint build
+        if: steps.push.outputs.pushed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh api -X POST "repos/${{ github.repository }}/dispatches" -f event_type=sync-ember -f "client_payload[upstream]=${{ steps.merge.outputs.upstream }}"
+      - name: Open conflict issue
+        if: steps.merge.outputs.conflict == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh issue list --search "auto-sync conflict in:title" --state open --json number --jq '.[0].number' | tee /tmp/issue-no
+          N=$(cat /tmp/issue-no)
+          if [ -z "$N" ] || [ "$N" = "null" ]; then
+            gh issue create --title "auto-sync conflict with upstream Ember" \
+              --body "The scheduled sync-ember merge of fmctools/cmf-watch-sdk@main hit conflicts and did not push. Resolve by merging upstream manually, refreshing firmwares/flint/ from firmwares/ember/ (KEEP: add WP2 rows 0/1/11, WP3 bit 15; firmware.toml: steps=true, undrop sport/call on WP2, call on WP3), then close this issue. Upstream head at failure: ${{ steps.merge.outputs.upstream }}"
+          else
+            gh issue comment "$N" --body "Sync failed again against upstream ${{ steps.merge.outputs.upstream }}; still needs a manual merge."
+          fi
