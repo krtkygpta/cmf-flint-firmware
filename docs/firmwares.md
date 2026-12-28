@@ -225,11 +225,14 @@ settings"; e2e: tests/test_ember_e2e.py.
 ## Flint
 
 Ember with two stock apps back: **Phone Call** on both watches, and **Exercise + Exercise Records** on the Watch
-Pro 2 only — without Exercise's 19 `.ajs` animation videos. About shows `<version>-flint`. Everything else is
-Ember's: Cinder's deleted apps (minus those two), app rows (24 slots), back swipe, slides, page dots, quick
-settings, Google Sans fonts, accent, scroll bar, slot frame and `/NAND2:` on the Watch Pro 2. The stub crates are
-copies of Ember's (`firmwares/flint/wp{2,3}-stub`, packages `flint-wp2-stub` / `flint-wp3-stub`); the shared hooks
-stay in `fw/wp2-stub`.
+Pro 2 only — without Exercise's 19 `.ajs` animation videos — plus the 10 % vibration ladder on the Watch Pro 2
+and the App Loader at version 9. About shows `<version>-flint`. Everything else is Ember's: Cinder's deleted
+apps (minus those two), the stock Stopwatch/Timers/Alarms, the ongoing-activity chip, the figOS music screen
+and widget, app rows (24 slots), back swipe, slides, page dots, quick settings, Google Sans fonts, accent,
+scroll bar, slot frame and `/NAND2:` on the Watch Pro 2. The stub crates are copies of Ember's
+(`firmwares/flint/wp{2,3}-stub`, packages `flint-wp2-stub` / `flint-wp3-stub`); the shared hooks stay in
+`fw/wp2-stub`. This repository (krtkygpta/cmf-flint-firmware) tracks upstream Ember commit-for-commit: the
+`sync-ember` workflow merges every new upstream commit, refreshes Flint's stub copies, and rebuilds.
 
 What differs from Ember, by `firmware.toml` and the stubs' `KEEP`:
 
@@ -263,15 +266,16 @@ Build: `scripts/build-fw flint` (loader + `target/flint/app-<model>.bin`), `scri
 cmf-watch-utils) with the full `fw-flint-*.bin`, or `cmf-watch-utils ota actions` with a TEMP-only image
 (`wp2apps ota-image --temp-only`).
 
-Release: as Ember's, with the models `flint` (Watch Pro 2) and `flint-wp3` (Watch 3 Pro), the variables
-`FMC_LIVE_PATCHED_FLINT` / `FMC_LIVE_PATCHED_FLINT_WP3` and tags `flint-stub-vN` / `flint-wp3-stub-vN` in
-`.github/workflows/fmc-release.yml`. Until those records exist the workflow refuses a Flint draft; the firmware
-builds and flashes without them.
+Release: this repository's `.github/workflows/flint.yml` builds on every sync and on manual runs, then
+publishes `fw-flint-wp2.bin` / `fw-flint-wp3.bin` (full images, loader v9 inside `res_e`), the TEMP-only
+Actions images, and the standalone `loader-v9.wp2app` as release assets. Upstream's FMC workflow
+(`.github/workflows/fmc-release.yml`) is not used here (Flint is not an FMC record); binaries never go in
+git (AGENTS.md rule 2), only as release assets.
 
 Testing: verified on a physical **Watch Pro 2** (2026-12-27): boots, app list shows Exercise, Exercise Records
 and Phone Call; Exercise list, preparation/GO screen (no `.ajs` shipped) and Records render; Phone Call opens
 Recents/Contacts/Keypad. **Not tested on the Watch 3 Pro**: the WP3 build is emulator/static-checked only (view
-tables and `res_e` verified, no hardware boot, no connected-call check). See the PR for details.
+tables and `res_e` verified, no hardware boot, no connected-call check).
 
 The vibration ladder was boot-tested in the emulator (Watch Pro 2 image, QMP-driven): Settings > Haptic
 opens at 100 % (90 % above it), and the Settings row's subtitle reads `100%` for the stored Standard level.
