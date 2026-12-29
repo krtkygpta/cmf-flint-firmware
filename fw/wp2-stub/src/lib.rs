@@ -8,6 +8,7 @@ pub mod applist;
 pub mod bat;
 pub mod ble;
 pub mod card;
+pub mod charge;
 pub mod dots;
 pub mod emoji;
 pub mod font;
@@ -149,6 +150,8 @@ pub struct StubHeader {
     pub activity: Option<extern "C" fn(u32, u32, *mut c_void) -> i32>,
     /// and the create of the grey activity widgets, whose icons take the rings' colors (activity.rs)
     pub ring_widget: Option<extern "C" fn(*mut card::Ctx) -> i32>,
+    /// version 26: our charging screen while the charge box (0x106) is open (charge.rs); None keeps the stock's
+    pub charge: Option<extern "C" fn() -> bool>,
 }
 
 /// Where link.ld puts `.header`.
@@ -222,6 +225,7 @@ pub const HEADER: StubHeader = StubHeader {
     music_widget: None,
     activity: None,
     ring_widget: None,
+    charge: None,
 };
 
 // Replaces `bl 0x10146AA4` (ResFbHeap init, 4 of its 8 arguments on the stack) at 0x101884FA.

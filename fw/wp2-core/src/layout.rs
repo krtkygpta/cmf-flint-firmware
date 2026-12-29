@@ -112,7 +112,8 @@ pub const LOADER_ABI_MINOR: u16 = 3;
 //      version 25)
 // 51 = Ember on the Watch Pro 2: the icons of the app list and Settings after figOS's (fw/icons, accent.rs); no new hook
 // 52 = Ember, both watches: the clock of the quick settings follows the watch's 12-hour setting (shade.rs); no new hook
-pub const STUB_VERSION: u32 = 52;
+// 53 = Ember on the Watch Pro 2: the Pixel-style charging screen for the charge box (charge.rs, header version 26)
+pub const STUB_VERSION: u32 = 53;
 pub const STUB_HIDE_APPS: u32 = 48;
 
 /// This stub has StubRam::volume (in 38 the byte is not cleared).
@@ -359,7 +360,10 @@ pub struct StubRam {
     pub open_state: u8,
     pub open_ready: u8,
     pub open_new: u16,
-    pub open_under: crate::underlay::Under,
+    // since stub 51, in the unused open_under's place (fx replaced open.rs, stub 44): Ember's charging screen
+    // (fw/wp2-stub/src/charge.rs), its ResFbHeap State while the charge box is up, 0 = none; the rest is pad
+    pub charge: u32,
+    pub charge_pad: u32,
     pub opens: u32,
     // e2e: the slide's length in ms instead of open.rs SLIDE_MS (0), to catch frames in the middle of it
     pub open_ms: u16,

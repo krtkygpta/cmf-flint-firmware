@@ -845,6 +845,13 @@ pub extern "C" fn wp2_pop(old: *const u32, new: *const u32) -> i32 {
 /// Replaces the presenter of the view the stock shows its boxes in (62): (view, its data, message, the message's data).
 /// The stock makes the view for the first box and deletes it with the last; a box after a box is drawn into it.
 pub extern "C" fn wp2_box(id: u32, data: *mut c_void, msg: u32, arg: *mut c_void) -> i32 {
+    // Ember's charging screen (charge.rs, header version 26): while the charge box is the open one it draws
+    // the box instead of the stock; the stock still opens, buzzes and closes it around ours.
+    if crate::charge::is_charge_open() || crate::charge::active() {
+        if let Some(rc) = crate::charge::on_box_msg(msg, data, arg) {
+            return rc;
+        }
+    }
     let ram = stub_ram();
     match msg {
         LAYOUT => box_in(ram),

@@ -260,6 +260,64 @@ class EmberTest(unittest.TestCase):
             self.assertNotIn("FATAL", uart.upper())
             self.assertEqual(uart.count("*** Booting Zephyr"), 2, "the reset above, no other")
 
+    def test_charging_screen(self):
+        """Ember's charging screen (charge.rs): plug in and the Pixel-style face shows the time stacked,
+        the day and month, the bolt and percent, and the charge as an accent arc; the button closes it
+        (the stock's key path), unplug closes it too, and nothing faults or leaks."""
+        OUT.mkdir(parents=True, exist_ok=True)
+        nor = firmware.stage_nor(harness.stock_nor(), (paths.ROOT / "target/ember/app-wp2.bin").read_bytes())
+        with harness.Emu("ember-charge", nor=nor) as emu:
+            emu.wait_uart("launcher enter", 400)
+            emu.sleep(2)
+
+            def shot(name):
+                w, h, px = harness.round_panel(*emu.frame())
+                save_png(OUT / f"{name}.png", w, h, px)
+                return w, list(zip(px[::3], px[1::3], px[2::3]))
+
+            def arc_pixels(px, w):
+                # the rim at 3 o'clock, mid-band (the arc is 430 wide, centered): lit at 69%
+                return px[233 * w + 441]
+
+            def plug(balance_pct):
+                emu.send(f"p 4000 1 {balance_pct}", pause=0)
+                harness.wait_popup(emu, True)
+                emu.sleep(3)
+
+            # the emulator's battery fixture starts at 69%: the arc runs from 12 o'clock clockwise past 3
+            plug(69)
+            self.assertEqual(harness.focused(emu), 62)  # notify view
+            w, px = shot("charge-69")
+            # digits in the middle: big white glyphs around the centre
+            mid = sum(1 for p in px if p[0] > 150 and p[1] > 150 and p[2] > 150)
+            self.assertGreater(mid, 5000, "stacked time digits")
+            # arc at the rim, 3 o'clock lit (69% > 25%), in the accent (emu face color), not the stock orange
+            rim = arc_pixels(px, w)
+            self.assertGreater(max(rim), 80, f"arc at rim at 69%: {rim}")
+            self.assertEqual(sum(r > 150 and g < 80 and b < 60 for r, g, b in px[::7]), 0, "no stock orange")
+
+            # the button closes it (stock key path), back to the face
+            harness.close_popup(emu)
+            self.assertEqual(harness.focused(emu), CLOCK_VIEW)
+            shot("charge-closed")
+
+            # unplug closes it too (the stock's own close); give the battery thread a moment first
+            emu.send("p 4000 0 69", pause=0)
+            harness.wait_popup(emu, False)
+            emu.sleep(2)
+            self.assertEqual(harness.focused(emu), CLOCK_VIEW)
+
+            # and a second plug shows it again (no leaked state)
+            plug(33)
+            self.assertEqual(harness.focused(emu), 62)
+            harness.close_popup(emu)
+            emu.sleep(2)
+            self.assertEqual(harness.focused(emu), CLOCK_VIEW)
+
+            uart = emu.uart()
+            self.assertNotIn("FATAL", uart.upper())
+            self.assertEqual(uart.count("*** Booting Zephyr"), 1, "guest rebooted")
+
 
 if __name__ == "__main__":
     unittest.main()

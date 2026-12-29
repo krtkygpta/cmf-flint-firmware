@@ -78,6 +78,12 @@ pub static ICON64: [[u32; 2]; 5] = [
     [0, 0], [0x40000000, 0x4040], [0x40000800, 0x4040], [0x40001000, 0x4040], [0x40001800, 0x4040],
 ];
 
+pub static G104_PX: [u8; 22496] = *include_bytes!("g104.a4");
+pub static G104: [[u32; 2]; 12] = [
+    [0, 0], [0x4c200000, 0xfe044f44], [0x2cc00a7e, 0xff034c21], [0x3eb00f64, 0x44d37], [0x402017aa, 0xfe044f38], [0x4610204e, 0xff034d40],
+    [0x430029ee, 0xfe054d3a], [0x430032a7, 0xfe044e3c], [0x3ad03bcb, 0xff024c37], [0x427043f5, 0xfe044f3a], [0x43004ce8, 0xff034e3c], [0x1bc0560c, 0xff053711],
+];
+
 pub static ICON28_PX: [u8; 1568] = *include_bytes!("icon28.a4");
 pub static ICON28: [[u32; 2]; 5] = [
     [0, 0], [0x1c000000, 0x1c1c], [0x1c000188, 0x1c1c], [0x1c000310, 0x1c1c], [0x1c000498, 0x1c1c],
