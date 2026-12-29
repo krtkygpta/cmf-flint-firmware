@@ -409,6 +409,8 @@ pub extern "C" fn wp2_wake() -> u32 {
     ram.wakes = ram.wakes.wrapping_add(1);
     ram.aod = 0;
     crate::notes::archive(ram);
+    // Ember's charging screen (charge.rs): if it was tapped away, the count above brings it back
+    crate::charge::on_wake();
     r
 }
 

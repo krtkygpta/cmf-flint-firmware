@@ -1,15 +1,17 @@
 //! Ember's charging screen: our own look in place of the stock charge msgbox (mid 0x106), after the Pixel
 //! Watch's — the time in two huge stacked rows, the day at the left and the month at the right, the bolt and
-//! the percent at the top, and the charge as an arc of the accent at the rim. The stock's start animation is
-//! kept: at layout it runs two `lv_anim`s of 2000 ms (0x10068DF2) that slide everything up 250 px, and its
-//! 1 s timer (0x10068B9C) re-runs the second one forever. Reached from `boxes` (fx.rs wp2_box) only while the
-//! charge box is the one open, so the stock keeps every other box, the buzz and the close. On ui_service;
-//! its state lives in ResFbHeap (like ongoing.rs) and is freed when the box closes.
+//! the percent at the top, and the charge as an arc of the accent at the rim. Reached from `boxes` (fx.rs
+//! wp2_box) only while the charge box is the one open, so the stock keeps every other box, the buzz and the
+//! close. It fades in when it opens (no slide, no bolt pulse); a tap fades it out over the face; while still
+//! charging a screen wake from off or a double press of the crown fades it back in. On ui_service; its
+//! state lives in ResFbHeap (like ongoing.rs) and is freed when the box closes for good (unplug). Tapping
+//! away keeps the state but closes no box: the root just fades where it is, over the face.
 
 use core::ffi::c_void;
 use core::mem::transmute;
 use core::ptr::null_mut;
 use wp2_core::cards::FOCUS;
+use wp2_core::stock::KEY_CROWN_PRESS;
 
 use crate::font::{Font, ICONS36, TEXT28, TEXT104};
 use crate::shade::*;
@@ -22,16 +24,20 @@ const DELETE: u32 = 4;
 const PAINT: u32 = 5;
 const KEY: u32 = 0xD;
 
-const LV_STYLE_ARC_WIDTH: u32 = 0x50;
-const LV_STYLE_ARC_ROUNDED: u32 = 0x51;
-const LV_STYLE_TRANSLATE_Y: u32 = 0x6C;
 /// the stock presenter of view 62 (fx.rs BOX_PRESENTER): its LAYOUT builds the per-box struct the close
-/// path needs, so ours runs it first and hides what it made
+/// path needs, so ours runs it first and draws over what it made
 const BOX_PRESENTER: usize = 0x100D_8A61;
 const NOTIFY_VIEW: u32 = 62;
 const INDICATOR: u32 = 0x2_0000;
 const KNOB: u32 = 0x3_0000;
 const CLICKABLE: u32 = 1 << 1;
+/// style prop ids of this build (docs/recon-lvgl.md inventory): the group's opa multiplies every child,
+/// the arc's own opa is its indicator part's. (0x101C74C5 is the *text*_opa setter — fading only a root
+/// with it would leave the arc solid, so each of our objects is faded on its own props.)
+const LV_STYLE_OPA: u32 = 96;
+const LV_STYLE_ARC_OPA: u32 = 83;
+const LV_STYLE_ARC_WIDTH: u32 = 0x50;
+const LV_STYLE_ARC_ROUNDED: u32 = 0x51;
 
 const PROP_BATTERY: u32 = 0x0A; // u8 percent, u8 charging
 const PROP_12H: u32 = 0x7C; // 1 = 12-hour (fw/wp2-stub/src/wfproc.rs)
@@ -42,10 +48,10 @@ const GREY: u32 = 0x9CD3;
 const TRACK: u32 = 0x2124;
 /// danger red, the stock's own at 10 % or less (0xF800 in its refresh, 0x10068C4E)
 const RED: u32 = 0xF800;
-/// the stock slide: 250 px over 2000 ms, twice (root and children), then the 1 s pulse forever
-const SLIDE_PX: i32 = 250;
-const SLIDE_MS: i32 = 2000;
 const TICK_MS: u32 = 1000;
+/// the fade in/out (shade::animate's ease_out is fixed at 250 ms; a basic fade, a touch slower)
+const FADE_MS: i32 = 350;
+const OPAQUE: i32 = 255;
 
 // the arc at the rim, from 12 o'clock clockwise: LVGL rotation is from 3 o'clock, so 270 starts at 12
 const ARC_SIZE: i32 = 430;
@@ -62,14 +68,21 @@ const DATE: i32 = 5;
 const MONTH: i32 = 6;
 const CHILDREN: i32 = MONTH + 1;
 
+// the panel is 466x466 (activity.rs boxes the same): everything centers on this, not the root's box
+const MID: i32 = 233;
+
 #[repr(C)]
 struct State {
     root: Obj,
     timer: *mut u8,
+    /// 0 = shown, 1 = tapped away (faded out over the face; a wake or double press brings it back)
+    hidden: u8,
+    /// the last wake count seen (StubRam.wakes) while dismissed
+    wake_seen: u32,
 }
 
 // The one charge screen there can be; its State is in ResFbHeap and StubRam.charge points at it (the stub
-// has no writable statics), freed when the box closes.
+// has no writable statics).
 fn state() -> Option<&'static mut State> {
     unsafe { (stub_ram().charge as *mut State).as_mut() }
 }
@@ -99,19 +112,24 @@ const WEEKDAYS: [&[u8]; 7] = [
     b"Sun\0", b"Mon\0", b"Tue\0", b"Wed\0", b"Thu\0", b"Fri\0", b"Sat\0",
 ];
 
-fn at(o: Obj, x: i32, y: i32) {
-    align(o, CENTER, x - 233, y - 233)
+/// Center `o` on (x, y) of the panel by the stock align: it centers the object's box (a label's line
+/// box), and re-centers itself when the text changes width (1-digit hour, 100%) — an absolute pos set
+/// once at layout would not.
+fn centered_on(o: Obj, x: i32, y: i32) {
+    align(o, CENTER, x - MID, y - MID);
 }
 
 fn text(parent: Obj, font: &'static Font, words: &[u8], x: i32, y: i32, color: u32) -> Obj {
     let o = label(parent, font, words);
     style(o, LV_STYLE_TEXT_COLOR, color, 0);
-    at(o, x, y);
+    centered_on(o, x, y);
     o
 }
 
 fn layout(scr: Obj) -> Obj {
     let root = boxed(scr, 466, 466, 0, BLACK);
+    // a tap anywhere dismisses to the face: `on_click` restores CLICKABLE (boxed clears it) and hooks us
+    on_click(root, on_tap, 0);
     // the accent arc at the rim: the track in the main part, the charge in the indicator
     let arc = stock!(LV_ARC_CREATE, fn(Obj) -> Obj)(root);
     stock!(LV_OBJ_CLEAR_FLAG, fn(Obj, u32))(arc, CLICKABLE);
@@ -124,53 +142,112 @@ fn layout(scr: Obj) -> Obj {
     }
     style(arc, LV_STYLE_ARC_COLOR, TRACK, 0);
     style(arc, LV_STYLE_BG_OPA, 0, KNOB);
-    at(arc, 233, 233);
+    centered_on(arc, MID, MID);
 
     // bolt (U+E101, the quick settings' charging icon) and percent, centered as a pair at the top
-    text(root, &ICONS36, "\u{E101}\0".as_bytes(), 196, 92, 0xFFFF);
-    text(root, &TEXT28, b"0%\0", 252, 92, GREY);
-    // the time in two stacked rows, the day left and the month right between them
-    text(root, &TEXT104, b"00\0", 233, 200, 0xFFFF);
-    text(root, &TEXT104, b"00\0", 233, 340, 0xFFFF);
-    text(root, &TEXT28, b"1 Jan\0", 104, 270, GREY);
-    text(root, &TEXT28, b"Jan\0", 362, 270, GREY);
+    text(root, &ICONS36, "\u{E101}\0".as_bytes(), MID - 37, 92, 0xFFFF);
+    text(root, &TEXT28, b"0%\0", MID + 19, 92, GREY);
+    // the time in two stacked rows centered on the panel (164 + 302) / 2 = MID, the day left and the
+    // month right between them on that same center line
+    text(root, &TEXT104, b"00\0", MID, 164, 0xFFFF);
+    text(root, &TEXT104, b"00\0", MID, 302, 0xFFFF);
+    text(root, &TEXT28, b"1 Jan\0", 104, MID, GREY);
+    text(root, &TEXT28, b"Jan\0", 362, MID, GREY);
     root
 }
 
-extern "C" fn set_translate_y(o: Obj, v: i32) {
-    style(o, LV_STYLE_TRANSLATE_Y, v as u32, 0);
+/// One fade step on one of our objects: its group opa, and the opa of the part it draws with (the labels'
+/// text, the arc's indicator) — the root's background included. Every child gets its own step, so the
+/// whole screen fades together whatever the draw order is. The arc is faded on its own setter: it has no
+/// background to fade, and a bg_opa step on it would paint one.
+extern "C" fn set_fade(o: Obj, v: i32) {
+    let v = v.clamp(0, 255) as u32;
+    style(o, LV_STYLE_OPA, v, 0);
+    style(o, LV_STYLE_BG_OPA, v, 0);
+    style(o, LV_STYLE_TEXT_OPA, v, 0);
 }
 
-/// One `lv_anim` as the stock writes it (0x10068DF2): init, var/exec, start/end/time, start. No path is set,
-/// so the stock's default path runs — exactly the stock's motion.
-fn slide(var: Obj, exec: usize, from: i32, to: i32, time: i32) {
+extern "C" fn set_arc_fade(o: Obj, v: i32) {
+    let v = v.clamp(0, 255) as u32;
+    style(o, LV_STYLE_OPA, v, 0);
+    style(o, LV_STYLE_ARC_OPA, v, 0);
+    style(o, LV_STYLE_ARC_OPA, v, INDICATOR);
+}
+
+/// Fade the whole screen: each object of ours steps together (root + children), no slide, no pulse.
+fn fade(root: Obj, from: i32, to: i32) {
+    if root.is_null() {
+        return;
+    }
+    fade_one(root, set_fade, from, to);
+    for i in 0..CHILDREN {
+        let set = if i == ARC { set_arc_fade } else { set_fade };
+        fade_one(child(root, i), set, from, to);
+    }
+}
+
+fn fade_one(o: Obj, set: extern "C" fn(Obj, i32), from: i32, to: i32) {
+    if o.is_null() {
+        return;
+    }
+    stock!(ANIM_DEL, fn(Obj, extern "C" fn(Obj, i32)) -> bool)(o, set);
+    set(o, from);
+    if from == to {
+        return;
+    }
     let mut a = [0i32; 17];
     stock!(ANIM_INIT, fn(*mut i32))(a.as_mut_ptr());
-    a[0] = var as i32;
-    a[1] = exec as i32;
-    (a[8], a[9], a[10], a[11]) = (from, from, to, time);
+    a[0] = o as i32;
+    a[1] = set as usize as i32;
+    a[8] = from;
+    a[9] = from;
+    a[10] = to;
+    a[11] = FADE_MS;
     stock!(ANIM_START, fn(*const i32) -> *mut i32)(a.as_ptr());
 }
 
-/// The stock's start animation, kept: every object slides 250 px up over 2 s (its setters add 5 to the value,
-/// so 0..=250 is 5..=255 px of translate_y — we start at 255 and land at 5... net travel 250, landing where
-/// the objects were aligned; the end state matches the stock's rest position).
-fn start_slide(root: Obj) {
-    for i in 0..CHILDREN {
-        slide(child(root, i), set_translate_y as usize, SLIDE_PX + 5, 5, SLIDE_MS);
-    }
-    slide(root, set_translate_y as usize, SLIDE_PX + 5, 5, SLIDE_MS);
+fn charging() -> bool {
+    prop(PROP_BATTERY) >> 8 & 0xFF != 0
 }
 
-/// The stock's 1 s tick (0x10068B9C): it re-runs its second animation, the 5 px pulse. Ours pulses the bolt
-/// only, 0 -> 5 -> 0 in translate_y over the same 2 s, and refreshes the numbers.
+/// A tap on the screen: fade it out over the face that is under the box, and give the touches back — the
+/// invisible root must not keep swallowing taps meant for the face. The box itself stays open (the stock
+/// still owns it and will close it on unplug/crown), so nothing under us breaks; a wake or double crown
+/// press takes CLICKABLE back and fades it in.
+extern "C" fn on_tap(_e: *mut u8) {
+    let Some(s) = state() else { return };
+    if s.hidden != 0 || s.root.is_null() {
+        return;
+    }
+    s.hidden = 1;
+    s.wake_seen = stub_ram().wakes;
+    stock!(LV_OBJ_CLEAR_FLAG, fn(Obj, u32))(s.root, CLICKABLE);
+    fade(s.root, OPAQUE, 0);
+}
+
+/// Fade it back in (screen wake from off, or a double press of the crown, while still charging).
+fn reshow(s: &mut State) {
+    if s.hidden == 0 || s.root.is_null() || !charging() {
+        return;
+    }
+    s.hidden = 0;
+    s.wake_seen = stub_ram().wakes;
+    stock!(LV_OBJ_ADD_FLAG, fn(Obj, u32))(s.root, CLICKABLE);
+    refresh(s.root);
+    fade(s.root, 0, OPAQUE);
+}
+
+/// The 1 s tick: refresh the numbers, and while dismissed watch for a wake (double-press is key.rs's).
 extern "C" fn tick(_timer: *mut u8) {
     let Some(s) = state() else { return };
     if s.root.is_null() {
         return;
     }
-    refresh(s.root);
-    slide(child(s.root, BOLT), set_translate_y as usize, 0, 5, SLIDE_MS);
+    if s.hidden == 0 {
+        refresh(s.root);
+    } else if stub_ram().wakes != s.wake_seen {
+        reshow(s);
+    }
 }
 
 fn refresh(root: Obj) {
@@ -235,7 +312,7 @@ fn alloc_state() -> Option<&'static mut State> {
         return None;
     }
     unsafe {
-        s.write(State { root: null_mut(), timer: null_mut() });
+        s.write(State { root: null_mut(), timer: null_mut(), hidden: 0, wake_seen: 0 });
     }
     stub_ram().charge = s as u32;
     state()
@@ -259,8 +336,8 @@ pub extern "C" fn charge_on() -> bool {
     true
 }
 
-/// Our screen is up (its state exists). The DELETE arrives after the close has already cleared BOX_IDS,
-/// so fx.rs gates on this as well as on the box ids.
+/// Our screen is up (its state exists, shown or tapped away). The DELETE arrives after the close has
+/// already cleared BOX_IDS, so fx.rs gates on this as well as on the box ids.
 pub fn active() -> bool {
     state().is_some()
 }
@@ -271,13 +348,36 @@ pub fn is_charge_open() -> bool {
     ids.contains(&CHARGE_BOX)
 }
 
+/// A screen wake from off (wfproc.rs wp2_wake, just counted in StubRam.wakes) while the charge screen is
+/// tapped away: fade it back in. The 1 s tick would catch the count too; this is immediate.
+pub fn on_wake() {
+    if let Some(s) = state() {
+        if s.hidden != 0 && stub_ram().wakes != s.wake_seen {
+            reshow(s);
+        }
+    }
+}
+
+/// A double press of the crown (key.rs wp2_key) while the charge screen is tapped away: fade it back in.
+/// True = taken (the double-press action does not run).
+pub fn on_double_press() -> bool {
+    let Some(s) = state() else { return false };
+    if s.hidden == 0 {
+        return false;
+    }
+    reshow(s);
+    true
+}
+
 /// View 62's messages while our charge screen shows, all on ui_service. `Some(rc)` = handled here; `None` =
 /// the stock presenter keeps the message (keys, everything else).
 pub fn on_box_msg(msg: u32, data: *mut c_void, arg: *mut c_void) -> Option<i32> {
     match msg {
         LAYOUT if !data.is_null() => {
+            // A fresh box in the same view: ours goes first (the old root is deleted, never leaked),
+            // then the new one is built below — a re-popup of a tapped-away screen rebuilds the same way.
             if let Some(s) = state() {
-                teardown(s); // a box after a box is drawn into the same view: ours goes
+                teardown(s);
             }
             // the screen first: the stock layout rewrites *data, so get_scr_act after it reads garbage
             let scr = stock!(LV_DISP_GET_SCR_ACT, fn(Obj) -> Obj)(unsafe { *(data as *const Obj) });
@@ -292,22 +392,24 @@ pub fn on_box_msg(msg: u32, data: *mut c_void, arg: *mut c_void) -> Option<i32> 
             let s = alloc_state()?;
             let root = layout(scr);
             s.root = root;
+            s.hidden = 0;
+            s.wake_seen = stub_ram().wakes;
             refresh(root);
-            start_slide(root);
+            fade(root, 0, OPAQUE);
             s.timer = stock!(LV_TIMER_CREATE, fn(extern "C" fn(*mut u8), u32, *mut c_void) -> *mut u8)(
                 tick, TICK_MS, null_mut());
             Some(0)
         }
         PAINT | FOCUS => {
             if let Some(s) = state() {
-                if !s.root.is_null() {
+                if !s.root.is_null() && s.hidden == 0 {
                     refresh(s.root);
                 }
             }
             Some(0)
         }
         DELETE => {
-            // ours first, then the stock's: its DELETE stops its timer and frees its objects (now that
+            // Ours first, then the stock's: its DELETE stops its timer and frees its objects (now that
             // its layout ran, they exist); swallowing DELETE left its timer firing on freed objects.
             if let Some(s) = state() {
                 teardown(s);
@@ -315,9 +417,10 @@ pub fn on_box_msg(msg: u32, data: *mut c_void, arg: *mut c_void) -> Option<i32> 
             None
         }
         KEY => {
-            // the stock's: its callback (ev 0x1D) closes the box on the crown press, as stock does;
-            // handling keys here skipped its msgbox_sem dance and the release saved+fauled instead.
-            let _ = arg;
+            // A crown press while shown: the stock's own close (its callback closes the box, as stock
+            // does) — handling keys here skipped its msgbox_sem dance and the release saved+fauled.
+            // A crown press while tapped away is the wake path's business (key.rs / tick see it).
+            let _ = (arg, KEY_CROWN_PRESS);
             None
         }
         _ => None,

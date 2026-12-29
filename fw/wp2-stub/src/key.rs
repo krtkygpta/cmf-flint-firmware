@@ -35,6 +35,10 @@ pub extern "C" fn wp2_key(view: u32, key: u32) -> u32 {
         let now = tick() as u32 | 1;
         let double = ram.press_at != 0 && now.wrapping_sub(ram.press_at) < DOUBLE_MS;
         ram.press_at = if double { 0 } else { now };
+        // Ember's charging screen (charge.rs): a double press while it is tapped away fades it back in
+        if double && crate::charge::on_double_press() {
+            return 0;
+        }
         if let (true, Some(pick)) = (double && view != LOADER_VIEW, picked()) {
             let open: extern "C" fn(u32, u32) -> i32 = unsafe { transmute(OPEN_VIEW) };
             match pick.checked_sub(DOUBLE_ACTION) {

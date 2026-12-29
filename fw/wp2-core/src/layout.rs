@@ -113,7 +113,9 @@ pub const LOADER_ABI_MINOR: u16 = 3;
 // 51 = Ember on the Watch Pro 2: the icons of the app list and Settings after figOS's (fw/icons, accent.rs); no new hook
 // 52 = Ember, both watches: the clock of the quick settings follows the watch's 12-hour setting (shade.rs); no new hook
 // 53 = Ember on the Watch Pro 2: the Pixel-style charging screen for the charge box (charge.rs, header version 26)
-pub const STUB_VERSION: u32 = 53;
+// 54 = Ember on the Watch Pro 2: that screen fades in (no slide/pulse), is centered by measure, and a tap
+//      fades it out over the face; a wake or double crown press fades it back in (charge.rs, key.rs, wfproc.rs)
+pub const STUB_VERSION: u32 = 54;
 pub const STUB_HIDE_APPS: u32 = 48;
 
 /// This stub has StubRam::volume (in 38 the byte is not cleared).
