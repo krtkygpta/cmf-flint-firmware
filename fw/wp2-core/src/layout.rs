@@ -115,7 +115,10 @@ pub const LOADER_ABI_MINOR: u16 = 3;
 // 53 = Ember on the Watch Pro 2: the Pixel-style charging screen for the charge box (charge.rs, header version 26)
 // 54 = Ember on the Watch Pro 2: that screen fades in (no slide/pulse), is centered by measure, and a tap
 //      fades it out over the face; a wake or double crown press fades it back in (charge.rs, key.rs, wfproc.rs)
-pub const STUB_VERSION: u32 = 54;
+// 55 = Ember on the Watch Pro 2: that screen's fade is per-object (root bg, labels' text, arc parts — no
+//      group opa, which painted labels solid) and the stock's charging objects stay hidden, so a tap goes
+//      to the face, never to the stock animation (charge.rs)
+pub const STUB_VERSION: u32 = 55;
 pub const STUB_HIDE_APPS: u32 = 48;
 
 /// This stub has StubRam::volume (in 38 the byte is not cleared).

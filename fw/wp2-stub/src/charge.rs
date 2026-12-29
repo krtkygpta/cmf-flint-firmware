@@ -31,10 +31,11 @@ const NOTIFY_VIEW: u32 = 62;
 const INDICATOR: u32 = 0x2_0000;
 const KNOB: u32 = 0x3_0000;
 const CLICKABLE: u32 = 1 << 1;
-/// style prop ids of this build (docs/recon-lvgl.md inventory): the group's opa multiplies every child,
-/// the arc's own opa is its indicator part's. (0x101C74C5 is the *text*_opa setter — fading only a root
-/// with it would leave the arc solid, so each of our objects is faded on its own props.)
-const LV_STYLE_OPA: u32 = 96;
+/// LVGL's hidden flag (activity.rs's hide): kept on every stock object from layout on, so the stock
+/// charging screen never shows — not under ours (faded in), not after a tap (faded out): the face is
+/// what is under the box, never the stock animation.
+const HIDDEN: u32 = 1;
+/// the arc's own opa is its indicator part's (docs/recon-lvgl.md inventory, prop 83)
 const LV_STYLE_ARC_OPA: u32 = 83;
 const LV_STYLE_ARC_WIDTH: u32 = 0x50;
 const LV_STYLE_ARC_ROUNDED: u32 = 0x51;
@@ -156,54 +157,51 @@ fn layout(scr: Obj) -> Obj {
     root
 }
 
-/// One fade step on one of our objects: its group opa, and the opa of the part it draws with (the labels'
-/// text, the arc's indicator) — the root's background included. Every child gets its own step, so the
-/// whole screen fades together whatever the draw order is. The arc is faded on its own setter: it has no
-/// background to fade, and a bg_opa step on it would paint one.
-extern "C" fn set_fade(o: Obj, v: i32) {
-    let v = v.clamp(0, 255) as u32;
-    style(o, LV_STYLE_OPA, v, 0);
-    style(o, LV_STYLE_BG_OPA, v, 0);
-    style(o, LV_STYLE_TEXT_OPA, v, 0);
+/// Hide every stock object the presenter just made on `scr` (all of its children but our root), and keep
+/// them hidden: the stock charging animation must never show — ours covers the screen while shown, and
+/// the face is under the box while tapped away. The stock objects stay alive for its DELETE to free.
+fn hide_stock(scr: Obj, ours: Obj) {
+    if scr.is_null() {
+        return;
+    }
+    let n = stock!(LV_OBJ_GET_CHILD_CNT, fn(Obj) -> u32)(scr) as i32;
+    for i in 0..n {
+        let o = child(scr, i);
+        if !o.is_null() && o != ours {
+            stock!(LV_OBJ_ADD_FLAG, fn(Obj, u32))(o, HIDDEN);
+        }
+    }
 }
 
+/// One fade step on the root: only its background's opa. The root's opa is NOT a group opacity in this
+/// build — setting it (or a label's bg_opa) paints the label's box solid. Children multiply against the
+/// parent's drawn alpha only through their own parts' opas, which are set per child below.
+extern "C" fn set_root_fade(o: Obj, v: i32) {
+    style(o, LV_STYLE_BG_OPA, v.clamp(0, 255) as u32, 0);
+}
+
+/// A label's fade step: its text's opa only (shade.rs's set_text_opa — the proven setter).
+extern "C" fn set_label_fade(o: Obj, v: i32) {
+    style(o, LV_STYLE_TEXT_OPA, v.clamp(0, 255) as u32, 0);
+}
+
+/// The arc's fade step: its parts' arc opa (main + indicator), so the track and the charge go together.
 extern "C" fn set_arc_fade(o: Obj, v: i32) {
     let v = v.clamp(0, 255) as u32;
-    style(o, LV_STYLE_OPA, v, 0);
     style(o, LV_STYLE_ARC_OPA, v, 0);
     style(o, LV_STYLE_ARC_OPA, v, INDICATOR);
 }
 
-/// Fade the whole screen: each object of ours steps together (root + children), no slide, no pulse.
+/// Fade the whole screen: the root's background and each child on its own part's opa, no slide, no pulse.
 fn fade(root: Obj, from: i32, to: i32) {
     if root.is_null() {
         return;
     }
-    fade_one(root, set_fade, from, to);
+    animate(root, set_root_fade, from, to);
     for i in 0..CHILDREN {
-        let set = if i == ARC { set_arc_fade } else { set_fade };
-        fade_one(child(root, i), set, from, to);
+        let set = if i == ARC { set_arc_fade } else { set_label_fade };
+        animate(child(root, i), set, from, to);
     }
-}
-
-fn fade_one(o: Obj, set: extern "C" fn(Obj, i32), from: i32, to: i32) {
-    if o.is_null() {
-        return;
-    }
-    stock!(ANIM_DEL, fn(Obj, extern "C" fn(Obj, i32)) -> bool)(o, set);
-    set(o, from);
-    if from == to {
-        return;
-    }
-    let mut a = [0i32; 17];
-    stock!(ANIM_INIT, fn(*mut i32))(a.as_mut_ptr());
-    a[0] = o as i32;
-    a[1] = set as usize as i32;
-    a[8] = from;
-    a[9] = from;
-    a[10] = to;
-    a[11] = FADE_MS;
-    stock!(ANIM_START, fn(*const i32) -> *mut i32)(a.as_ptr());
 }
 
 fn charging() -> bool {
@@ -392,6 +390,7 @@ pub fn on_box_msg(msg: u32, data: *mut c_void, arg: *mut c_void) -> Option<i32> 
             let s = alloc_state()?;
             let root = layout(scr);
             s.root = root;
+            hide_stock(scr, root);
             s.hidden = 0;
             s.wake_seen = stub_ram().wakes;
             refresh(root);
