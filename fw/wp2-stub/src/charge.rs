@@ -2,10 +2,10 @@
 //! Watch's — the time in two huge stacked rows, the day at the left and the month at the right, the bolt and
 //! the percent at the top, and the charge as an arc of the accent at the rim. Reached from `boxes` (fx.rs
 //! wp2_box) only while the charge box is the one open, so the stock keeps every other box, the buzz and the
-//! close. It fades in when it opens (no slide, no bolt pulse); a tap fades it out over the face; while still
-//! charging a screen wake from off or a double press of the crown fades it back in. On ui_service; its
-//! state lives in ResFbHeap (like ongoing.rs) and is freed when the box closes for good (unplug). Tapping
-//! away keeps the state but closes no box: the root just fades where it is, over the face.
+//! close. It fades in when it opens (no slide, no bolt pulse); a tap fades it out and closes the box, then
+//! opens the clock face — home, not a blank screen; while still charging a screen wake from off or a double
+//! press of the crown reopens the box and fades it back in. On ui_service; its state lives in ResFbHeap
+//! (like ongoing.rs) and is freed when the box closes for good (unplug).
 
 use core::ffi::c_void;
 use core::mem::transmute;
@@ -28,6 +28,13 @@ const KEY: u32 = 0xD;
 /// path needs, so ours runs it first and draws over what it made
 const BOX_PRESENTER: usize = 0x100D_8A61;
 const NOTIFY_VIEW: u32 = 62;
+/// the stock msgbox close (update.rs reads it the same): closes the box, the view under it (the face,
+/// or whatever was up) comes back — a tap goes home, not to a blank screen
+const MSGBOX_CLOSE: usize = 0x101B_9EF7;
+const MSGBOX_POPUP: usize = 0x101B_9EEF;
+/// the view-stack opener (stock.rs OPEN_VIEW): after the close, open the clock face explicitly
+const OPEN_VIEW: usize = 0x1018_98BD;
+const CLOCK_VIEW: u32 = 0x10;
 const INDICATOR: u32 = 0x2_0000;
 const KNOB: u32 = 0x3_0000;
 const CLICKABLE: u32 = 1 << 1;
@@ -50,12 +57,14 @@ const TRACK: u32 = 0x2124;
 /// danger red, the stock's own at 10 % or less (0xF800 in its refresh, 0x10068C4E)
 const RED: u32 = 0xF800;
 const TICK_MS: u32 = 1000;
-/// the fade in/out (shade::animate's ease_out is fixed at 250 ms; a basic fade, a touch slower)
-const FADE_MS: i32 = 350;
+/// the fade in/out (shade::animate's ease_out is fixed at 250 ms; a basic fade)
+const FADE_MS: i32 = 250;
 const OPAQUE: i32 = 255;
 
-// the arc at the rim, from 12 o'clock clockwise: LVGL rotation is from 3 o'clock, so 270 starts at 12
-const ARC_SIZE: i32 = 430;
+// the arc at the rim, from 12 o'clock clockwise: LVGL rotation is from 3 o'clock, so 270 starts at 12.
+// Sized to the panel: the band's outer edge is the object's edge, so size 466 puts the ring on the rim
+// (430 left an 18 px black gap all round, as in the photo).
+const ARC_SIZE: i32 = 466;
 const ARC_ROTATION: u32 = 270;
 const ARC_WIDTH: u32 = 14;
 
@@ -193,6 +202,8 @@ extern "C" fn set_arc_fade(o: Obj, v: i32) {
 }
 
 /// Fade the whole screen: the root's background and each child on its own part's opa, no slide, no pulse.
+/// shade::animate deletes any running anim on the setter and starts from `from`, applying it at once —
+/// so a fade-in really starts at 0, not at whatever the layout left behind.
 fn fade(root: Obj, from: i32, to: i32) {
     if root.is_null() {
         return;
@@ -204,14 +215,23 @@ fn fade(root: Obj, from: i32, to: i32) {
     }
 }
 
+/// Park the layer at transparent before its first draw, so the fade-in's first frame is 0, not the
+/// layout's opaque default — the START call alone raced the first paint.
+fn park(root: Obj) {
+    set_root_fade(root, 0);
+    for i in 0..CHILDREN {
+        let o = child(root, i);
+        if i == ARC { set_arc_fade(o, 0) } else { set_label_fade(o, 0) }
+    }
+}
+
 fn charging() -> bool {
     prop(PROP_BATTERY) >> 8 & 0xFF != 0
 }
 
-/// A tap on the screen: fade it out over the face that is under the box, and give the touches back — the
-/// invisible root must not keep swallowing taps meant for the face. The box itself stays open (the stock
-/// still owns it and will close it on unplug/crown), so nothing under us breaks; a wake or double crown
-/// press takes CLICKABLE back and fades it in.
+/// A tap on the screen: fade it out, then close the box for real — the view under it comes back, and we
+/// open the clock face on top of that, so the user lands home, not on a blank/off screen. The state stays
+/// (the charger is still in): a wake or double crown press reopens the box and fades it back in.
 extern "C" fn on_tap(_e: *mut u8) {
     let Some(s) = state() else { return };
     if s.hidden != 0 || s.root.is_null() {
@@ -221,18 +241,38 @@ extern "C" fn on_tap(_e: *mut u8) {
     s.wake_seen = stub_ram().wakes;
     stock!(LV_OBJ_CLEAR_FLAG, fn(Obj, u32))(s.root, CLICKABLE);
     fade(s.root, OPAQUE, 0);
+    let close: extern "C" fn(u32, u32) = unsafe { transmute(MSGBOX_CLOSE as usize) };
+    close(u32::from(CHARGE_BOX), 0);
+    let open: extern "C" fn(u32, u32) -> i32 = unsafe { transmute(OPEN_VIEW as usize) };
+    let _ = open(CLOCK_VIEW, 0);
 }
 
-/// Fade it back in (screen wake from off, or a double press of the crown, while still charging).
+/// Fade it back in (screen wake from off, or a double press of the crown, while still charging). The tap
+/// closed the box, so reopen it first — that brings view 62 (and our root, rebuilt by its LAYOUT if the
+/// stock dropped it) back on top of the face — then park transparent and fade in.
 fn reshow(s: &mut State) {
     if s.hidden == 0 || s.root.is_null() || !charging() {
         return;
     }
     s.hidden = 0;
     s.wake_seen = stub_ram().wakes;
-    stock!(LV_OBJ_ADD_FLAG, fn(Obj, u32))(s.root, CLICKABLE);
-    refresh(s.root);
-    fade(s.root, 0, OPAQUE);
+    let popup: extern "C" fn(u32, u32) = unsafe { transmute(MSGBOX_POPUP as usize) };
+    popup(u32::from(CHARGE_BOX), 0);
+    // The box may have been rebuilt by the popup's LAYOUT (fresh state, already fading in): only touch
+    // the objects that are still ours to fade.
+    if let Some(cur) = state() {
+        if cur.root.is_null() {
+            return;
+        }
+        let root = cur.root;
+        stock!(LV_OBJ_ADD_FLAG, fn(Obj, u32))(root, CLICKABLE);
+        if cur.hidden != 0 {
+            cur.hidden = 0;
+            park(root);
+        }
+        refresh(root);
+        fade(root, 0, OPAQUE);
+    }
 }
 
 /// The 1 s tick: refresh the numbers, and while dismissed watch for a wake (double-press is key.rs's).
@@ -393,6 +433,7 @@ pub fn on_box_msg(msg: u32, data: *mut c_void, arg: *mut c_void) -> Option<i32> 
             hide_stock(scr, root);
             s.hidden = 0;
             s.wake_seen = stub_ram().wakes;
+            park(root);
             refresh(root);
             fade(root, 0, OPAQUE);
             s.timer = stock!(LV_TIMER_CREATE, fn(extern "C" fn(*mut u8), u32, *mut c_void) -> *mut u8)(
