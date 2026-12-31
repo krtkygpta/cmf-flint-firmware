@@ -9,5 +9,9 @@ __pycache__/
 /sdk/target/
 /fw/target/
 .superpowers/
+/android-installer/build/
+/android-installer/flint-installer.apk
+/android-installer/flint-installer.apk.idsig
+/android-installer/*.keystore
 
 /tests/probes/storage/target/
