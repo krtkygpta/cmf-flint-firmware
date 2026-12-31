@@ -20,6 +20,8 @@ const OBJ_ALIGN_TO: usize = 0x1012_A87D;
 const EVENT_GET_USER_DATA: usize = 0x101C_4CA7;
 // (row, icon, title, subtitle, view data): the stock row's icon, title and subtitle labels (0x101B429E)
 const ROW_FILL: usize = 0x101B_429F;
+// (label, text record): those labels are a class of the stock's own, LVGL's setter hangs on them
+const TEXT_SET: usize = 0x1005_B70D;
 const OPEN_VIEW: usize = 0x1018_98BD;
 const LOADER_VIEW: u32 = 0xF0;
 
@@ -31,8 +33,9 @@ const ROWS: usize = 8;
 const COUNT: usize = 13;
 const ROW_BG: usize = 0x12C;
 const ICON: usize = 0x84;
-// stock row 1, "App view", and 8, "Workout detection"
+// stock row 1, "App view", 7, "Haptic", and 8, "Workout detection"
 const APP_VIEW: usize = 1;
+const HAPTIC: usize = 7;
 const WORKOUT: usize = 8;
 const CLICKABLE: u32 = 2;
 const CLICKED: u32 = 7;
@@ -59,6 +62,10 @@ const fn rec(text: &'static [u8]) -> TextRec {
 
 static ACTIVITY_TITLE: TextRec = rec(b"Activity\0");
 static ACTIVITY_SUBTITLE: TextRec = rec(b"View, colors\0");
+static ICON_TITLE: TextRec = rec(b"Icon type\0");
+// by the type's value (layout::ICONS_*); read fresh at every layout
+static ICON_SUBTITLES: [TextRec; 3] = [rec(b"FMC\0"), rec(b"Accent\0"), rec(b"Stock\0")];
+static HAPTIC_SUBTITLE: TextRec = rec(b"Custom\0");
 static HIDDEN_TITLE: TextRec = rec(b"Hidden apps\0");
 // by their number
 static COUNT_TEXT: [[u8; 8]; MOST + 1] = {
@@ -108,6 +115,14 @@ fn layout<const EMBER: bool>(view: *mut u8, hidden: bool) -> i32 {
     if rc != 0 || data.is_null() {
         return rc;
     }
+    if crate::vibration::custom() {
+        // the row's icon, title and subtitle
+        let row = unsafe { *(data.add(ROWS + 4 * HAPTIC) as *const *mut u8) };
+        let subtitle = stock!(OBJ_GET_CHILD, fn(*mut u8, i32) -> *mut u8)(row, 2);
+        if !subtitle.is_null() {
+            stock!(TEXT_SET, fn(*mut u8, *const TextRec) -> ())(subtitle, &HAPTIC_SUBTITLE);
+        }
+    }
     read_name();
     let last = unsafe { *(data.add(ROWS + 4 * (COUNT - 1)) as *const *mut u8) };
     let mut row = add_row(data, last, 0, &TITLE, &SUBTITLE, clicked, LAUNCH_PICK);
@@ -121,6 +136,13 @@ fn layout<const EMBER: bool>(view: *mut u8, hidden: bool) -> i32 {
         let row = add_row(data, row, APP_VIEW, &HIDDEN_TITLE, &HIDDEN_COUNT[n.min(MOST)], clicked, LAUNCH_HIDDEN);
         if EMBER {
             own_icon(row, 2);
+        }
+        if EMBER {
+            // "Icon type" (stub 60): below "Hidden apps", its subtitle the current type (icon_menu.rs writes it;
+            // the list is laid out again on the way back, so the subtitle is fresh)
+            let t = crate::accent::icon_type() as usize;
+            let row = add_row(data, row, WORKOUT, &ICON_TITLE, &ICON_SUBTITLES[t.min(2)], icon_clicked, 0);
+            own_icon(row, 3);
         }
     }
     rc
@@ -147,8 +169,12 @@ fn add_row(data: *mut u8, prev: *mut u8, icon: usize, title: &'static TextRec, s
     row
 }
 
-/// Our icon `i` in place of the stock's in `row`; without memory for it that one stays.
+/// Our icon `i` in place of the stock's in `row`; without memory for it that one stays. In the stock type
+/// (stub 60) the row keeps the borrowed stock icon `add_row` gave it, so nothing is replaced.
 fn own_icon(row: *mut u8, i: usize) {
+    if crate::accent::icon_type() == wp2_core::layout::ICONS_STOCK {
+        return;
+    }
     let img = if row.is_null() { row } else { stock!(OBJ_GET_CHILD, fn(*mut u8, i32) -> *mut u8)(row, 0) };
     if img.is_null() {
         return;
@@ -161,7 +187,7 @@ fn own_icon(row: *mut u8, i: usize) {
 /// StubRam.pick_name: the picked app's name from DOUBLE_PATH (after its slot byte), "Off" without one.
 fn read_name() {
     let name = &mut stub_ram().pick_name;
-    *name = [0; 25];
+    name.fill(0);
     let mut f: fs::File = [0; 0x2C];
     let mut n = 0;
     if fs::open(&mut f, DOUBLE_PATH, fs::READ) >= 0 {
@@ -169,8 +195,9 @@ fn read_name() {
         n = fs::read(&mut f, &mut buf).max(0) as usize;
         fs::close(&mut f);
         if n > 1 {
-            name[..n - 1].copy_from_slice(&buf[1..n]);
-            name[24] = 0;
+            let take = (n - 1).min(name.len() - 1);
+            name[..take].copy_from_slice(&buf[1..take + 1]);
+            name[take] = 0;
         }
     }
     if n <= 1 || name[0] == 0 {
@@ -186,4 +213,9 @@ extern "C" fn clicked(e: *mut u8) {
 /// "Activity": its own screen.
 extern "C" fn activity_clicked(_: *mut u8) {
     stock!(OPEN_VIEW, fn(u32, u32) -> i32)(crate::activity_menu::VIEW, 0);
+}
+
+/// "Icon type": its own screen.
+extern "C" fn icon_clicked(_: *mut u8) {
+    stock!(OPEN_VIEW, fn(u32, u32) -> i32)(crate::icon_menu::VIEW, 0);
 }

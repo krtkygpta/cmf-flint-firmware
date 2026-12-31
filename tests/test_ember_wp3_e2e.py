@@ -49,17 +49,19 @@ def fixtures(run, res_e: bytes):
 
 
 class Emu(harness.Emu):
-    def __init__(self, name: str):
+    def __init__(self, name: str, app=APP, res_e=RES_E):  # res_e None: the stock's
         super().__init__(name, nor=b"")
+        self.app, self.res_e = app, res_e
 
     def __enter__(self):
         cmf = paths.cmf_watch_utils()
         self.inputs.mkdir(parents=True)
-        app, rom = wp3_preview(self.inputs, APP)
+        app, rom = wp3_preview(self.inputs, self.app)
+        nand = fixtures(self.inputs / "fixtures", self.res_e.read_bytes()) if self.res_e else cmf / "fixtures/wp3"
         self.vm = subprocess.Popen(
             ["uv", "run", "--locked", "cmf-watch-utils", "emu", "run", "--profile", "wp3-stock", "--headless",
              "--allow-reboot", "--app", str(app), "--rom", str(rom), "--qmp-port", str(self.qmp_port),
-             "--fixtures", str(fixtures(self.inputs / "fixtures", RES_E.read_bytes())), "--qemu", str(harness.fast_qemu(self.inputs)),
+             "--fixtures", str(nand), "--qemu", str(harness.fast_qemu(self.inputs)),
              "--seconds", str(self.seconds), "--audio", "none", "--output", str(self.run)], cwd=cmf)
         self.qmp = harness.Qmp(self.qmp_port)
         for _ in range(300):  # the first boot reboots out of the setup state
@@ -218,6 +220,27 @@ class EmberWp3Test(unittest.TestCase):
         emu.poke(entry + 7, b"\x05")
         check("face-green", 0, FIND_PHONE_VIEW, lambda r, g, b: g > r + 20 and g > b + 10)
         emu.poke(FACES + 6, bytes([att]))
+        self.no_faults()
+
+    def test_face_color(self):
+        """A step to another color in the face editor puts the accent back to the face's; opening the editor does not. This emulator has no
+        /NAND: volume, so the setting is checked in RAM only."""
+        emu = self.emu
+        choice = lambda: emu.peek(ACCENT_CHOICE, 1)[0]
+        color = lambda: emu.peek(FACES + 0xC + 16 * emu.peek(FACES + 5, 1)[0] + 7, 1)[0]
+        emu.poke(FACES + 6, bytes([emu.peek(FACES + 6, 1)[0] | 2]))  # a Colour page
+        emu.send("t 1 233 233", pause=1.5)
+        emu.send("t 0 233 233", pause=1.5)
+        self.tap(233, 420, pause=2)
+        self.on(EDITOR_VIEW)
+        self.shot("editor")
+        emu.poke(ACCENT_CHOICE, b"\x03")
+        before = color()
+        self.assertEqual(choice(), 3)
+        harness.swipe(emu, 233, 330, 233, 130, steps=3, pause=1)
+        self.shot("next")
+        self.assertNotEqual(color(), before)
+        self.assertEqual(choice(), 0)
         self.no_faults()
 
     def test_stock_apps(self):

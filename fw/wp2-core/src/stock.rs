@@ -206,6 +206,8 @@ pub const POWER_DC5V: u32 = 0x101CE70F;
 pub const MOTOR_PATTERNS: u32 = 0x3802_35B0;
 pub const MOTOR_OURS: u32 = 9;
 pub const PROP_MOTOR: u32 = 0x26;
+// (_, strength 0..255, pattern index): the player itself, past the user's level; pattern 0xFFF stops
+pub const MOTOR_PLAY: u32 = 0x100F_B331;
 pub const MOTOR_STOP: u32 = 0xFFF;
 // per-id screen wake lock (stock views lock their own view id). The last unlock restarts the auto-sleep timeout
 // (sys_wake_unlock stores the time); AT SETWAKELOCK 0 also calls 0x100C1739, which blanks at once if it ran out.
@@ -236,6 +238,17 @@ pub const PROP_PHONE_LINK: u32 = 0x31;
 pub const PROP_TOTALS: u32 = 0x15;
 pub const PROP_GOALS: u32 = 0x33;
 pub const TOTALS_LEN: usize = 0x1F4;
+// Exercise records (docs/abi-1.4.md, "Exercise"; docs/recon.md, "Exercise records"): the cursor (set; the stock lets one
+// past the end through), the record at it, their number, the running workout's summary. Personal data: never logged
+pub const PROP_SPORT_RECORD: u32 = 0x3C;
+pub const PROP_SPORT_CURSOR: u32 = 0x3D;
+pub const PROP_SPORT_COUNT: u32 = 0x3E;
+pub const PROP_SPORT_LIVE: u32 = 0x34;
+// (summary: *mut 104 B): the stock's own save at the end of a workout. It puts the header the phone gets before the
+// summary, stores both and counts them as not synced yet
+pub const SPORT_SAVE: u32 = 0x100C_8A51;
+// the forecast from the phone (docs/recon-cinder-stage3.md, "Weather"). Personal data (the city): never logged
+pub const PROP_WEATHER: u32 = 0x14;
 pub const PROP_MEDIA_AVAILABLE: u32 = 0x4C;
 pub const PROP_MEDIA_PLAYING: u32 = 0x4D;
 pub const PROP_MEDIA_CMD: u32 = 0x4E;

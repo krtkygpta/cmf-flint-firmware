@@ -247,14 +247,20 @@ impl Effective {
         Effective { choice, source, rgb, face_color, face_rgb: known.unwrap_or(0), model, custom }
     }
 
-    /// Ops 1, 2 and 4: magic u32, choice, source, rgb u16, count, model, face rgb u16, face color, 1 when a custom
-    /// color is saved, custom rgb u16, then zeros.
-    /// As Ember draws it: the accent and the face's color [`soft`]; the user's own color stays what they picked.
-    pub fn softened(self) -> Effective {
-        let face_rgb = if self.face_rgb == 0 { 0 } else { soft(self.face_rgb).0 };
-        Effective { rgb: soft(self.rgb).0, face_rgb, ..self }
+    /// The accent as Ember draws it, and what goes on a fill of it: a color the user chose is drawn as it is, the
+    /// face's (or the stock's) [`soft`].
+    pub fn ember(&self) -> (u16, u16) {
+        if self.source == SOURCE_USER { (self.rgb, ink(self.rgb)) } else { soft(self.rgb) }
     }
 
+    /// The answer to apps on Ember: the accent as [`Effective::ember`] has it, the face's color [`soft`].
+    pub fn softened(self) -> Effective {
+        let face_rgb = if self.face_rgb == 0 { 0 } else { soft(self.face_rgb).0 };
+        Effective { rgb: self.ember().0, face_rgb, ..self }
+    }
+
+    /// Ops 1, 2 and 4: magic u32, choice, source, rgb u16, count, model, face rgb u16, face color, 1 when a custom
+    /// color is saved, custom rgb u16, then zeros.
     pub fn response(&self, out: &mut [u8]) {
         out.fill(0);
         out[..4].copy_from_slice(&MAGIC.to_le_bytes());
@@ -269,9 +275,8 @@ impl Effective {
 }
 
 /// Op 3: magic u32, rgb u16, name length, 0, name (ASCII), then zeros. `false` for an index outside 1..=COUNT.
-pub fn color_response(index: u16, ember: bool, out: &mut [u8]) -> bool {
+pub fn color_response(index: u16, out: &mut [u8]) -> bool {
     let Some(&(name, rgb)) = usize::from(index).checked_sub(1).and_then(|i| COLORS.get(i)) else { return false };
-    let rgb = if ember { soft(rgb).0 } else { rgb };
     out.fill(0);
     out[..4].copy_from_slice(&MAGIC.to_le_bytes());
     out[4..6].copy_from_slice(&rgb.to_le_bytes());
@@ -331,7 +336,14 @@ pub const FACE_SOFT: [u16; 10] = [0xFDB0, 0xB63F, 0xB577, 0xE6FD, 0xFD54, 0xF6B1
 /// [`FACE_WP3`] the same way.
 pub const FACE_SOFT_WP3: [u16; 7] = [0xFDB0, 0xB577, 0xFD54, 0xF6B1, 0xB778, 0xFE90, 0xE6FD];
 
-/// The accent as the system draws it, and what goes on a fill of it: as in figOS the user's color gives the hue only,
+/// What goes on a fill of a color the user chose: a dark shade of it, on a dark one white.
+fn ink(rgb: u16) -> u16 {
+    let [r, g, b] = rgb888(rgb);
+    // the luminance (gamma 2) at which white and black contrast the same, 0.18
+    if 2126 * r * r + 7152 * g * g + 722 * b * b < 1800 * 255 * 255 { 0xFFFF } else { rgb565([r / 4, g / 4, b / 4]) }
+}
+
+/// A face's color as the system draws it, and what goes on a fill of it: as in figOS the color gives the hue only,
 /// and the scheme nearest to it the light, soft color and its dark ink.
 pub fn soft(rgb: u16) -> (u16, u16) {
     let [r, g, b] = rgb888(rgb);
@@ -419,12 +431,164 @@ fn runs(icon: &[u8]) -> impl Iterator<Item = u8> + '_ {
     icon.iter().flat_map(|run| core::iter::repeat_n(run >> 4, usize::from(run & 15) + 1))
 }
 
+/// The side of the baked icons (`scripts/icon-bake`: 96 px).
+pub const ICON_SIDE: usize = 96;
+
+/// Blits a baked icon through `table` into a decoded RGB565+alpha picture of `side` px (the Watch 3 Pro's Grid
+/// decodes its icons at 160 px: nearest neighbour up from the baked 96, streamed, no copy in between).
+fn blit(px: &mut [u8], icon: &[u8], table: &[u16; 16], side: usize) {
+    if side == ICON_SIDE {
+        for (p, c) in px.chunks_exact_mut(3).zip(runs(icon)) {
+            p[..2].copy_from_slice(&table[usize::from(c)].to_le_bytes());
+        }
+        return;
+    }
+    let mut it = runs(icon);
+    let mut cur = it.next();
+    let mut src = 0usize; // the source pixel `cur` is, row-major in the baked icon
+    let mut dst = 0usize; // the destination pixel being written, row-major in the picture
+    for p in px.chunks_exact_mut(3) {
+        let want = (dst / side) * ICON_SIDE / side * ICON_SIDE + (dst % side) * ICON_SIDE / side;
+        while src < want {
+            cur = it.next();
+            src += 1;
+        }
+        if let Some(c) = cur {
+            p[..2].copy_from_slice(&table[usize::from(c)].to_le_bytes());
+        }
+        dst += 1;
+    }
+}
+
 /// An app's icon in place of the colors of a decoded picture (RGB565 and alpha); its alpha, the disc, stays.
 pub fn paint(px: &mut [u8], icon: &[u8]) {
+    paint_at(px, icon, ICON_SIDE);
+}
+
+/// As [`paint`], into a picture decoded at `side` px (96 on the Watch Pro 2, 160 in the Watch 3 Pro's Grid).
+pub fn paint_at(px: &mut [u8], icon: &[u8], side: usize) {
     let Some((colors, icon)) = icon.split_at_checked(32) else { return };
-    for (p, c) in px.chunks_exact_mut(3).zip(runs(icon)) {
-        p[..2].copy_from_slice(&colors[usize::from(c) * 2..][..2]);
+    let mut table = [0u16; 16];
+    for (i, s) in table.iter_mut().enumerate() {
+        *s = u16::from_le_bytes([colors[i * 2], colors[i * 2 + 1]]);
     }
+    blit(px, icon, &table, side);
+}
+
+/// The baked disc of Ember's Hugeicons icons (fw/icons/mine): RGB565 `0x2966`, the stock circle's grey. The
+/// runtime disc is [`icon_disc`] of it in the accent's hue; this stays the palette's index 0 the bake measures
+/// each step from.
+pub const ICON_GREY: u16 = 0x2966;
+
+/// `hsl` of an RGB565 color: hue 0..360, saturation and lightness 0..255 (the integer twins of `soft`'s hue math).
+fn hsl(rgb: u16) -> (i32, i32, i32) {
+    let [r, g, b] = rgb888(rgb);
+    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+    let d = max - min;
+    let l = (max + min) / 2;
+    if d == 0 {
+        return (0, 0, l);
+    }
+    let s = if l <= 127 { 255 * d / (max + min).max(1) } else { 255 * d / (510 - max - min).max(1) };
+    let h = match max {
+        _ if max == r => 60 * (g - b) / d,
+        _ if max == g => 120 + 60 * (b - r) / d,
+        _ => 240 + 60 * (r - g) / d,
+    }
+    .rem_euclid(360);
+    (h, s, l)
+}
+
+/// RGB565 of `hsl`: hue 0..360, saturation and lightness 0..255. Chroma and the lightness offset in the same
+/// 0..255 units (at lightness 255 or 0 there is no chroma; at mid lightness there is all the saturation).
+fn from_hsl(h: i32, s: i32, l: i32) -> u16 {
+    let (h, s, l) = (h.rem_euclid(360), s.clamp(0, 255), l.clamp(0, 255));
+    let c = (255 - (2 * l - 255).abs()) * s / 255;
+    let x = c * (60 - ((h % 120) - 60).abs()) / 60;
+    let m = l - c / 2;
+    let (r, g, b) = match h / 60 {
+        0 => (c, x, 0),
+        1 => (x, c, 0),
+        2 => (0, c, x),
+        3 => (0, x, c),
+        4 => (x, 0, c),
+        _ => (c, 0, x),
+    };
+    rgb565([r + m, g + m, b + m])
+}
+
+/// The disc of a Hugeicons icon in the accent: the accent's hue much desaturated and darkened, so the disc reads
+/// as the accent's shadow rather than a grey. An achromatic accent (a white or grey face color) has no hue to
+/// borrow: the stock grey it replaces.
+pub fn icon_disc(accent: u16) -> u16 {
+    let (h, s, _) = hsl(accent);
+    if s < 26 {
+        return ICON_GREY;
+    }
+    from_hsl(h, 46, 33)
+}
+
+/// The stroke of a Hugeicons icon in the accent: the accent's hue pushed saturated and light, so it stands vivid
+/// on its disc. An achromatic accent keeps the system's own soft tone's ink path (white on the grey disc).
+pub fn icon_stroke(accent: u16) -> u16 {
+    let (h, s, _) = hsl(accent);
+    if s < 26 {
+        return accent;
+    }
+    from_hsl(h, 214, 196)
+}
+
+/// An app's Hugeicons icon (fw/icons/mine) in place of the colors of a decoded picture (RGB565 and alpha); its
+/// alpha, the disc, stays. The icon's palette is baked from the stock grey disc (`ICON_GREY` at index 0) to a
+/// white ink (index 1 onward, as `scripts/icon-bake` bakes them): drawn with each step's share of ink re-blended
+/// from the accent's disc ([`icon_disc`]) to its stroke ([`icon_stroke`]), so disc and glyph are one hue, the disc
+/// dull and dark, the stroke saturated and light. Index 0 is the disc.
+pub fn paint_accent(px: &mut [u8], icon: &[u8], accent: u16) {
+    paint_accent_at(px, icon, accent, ICON_SIDE);
+}
+
+/// As [`paint_accent`], into a picture decoded at `side` px (96 on the Watch Pro 2, 160 in the Watch 3 Pro's Grid).
+pub fn paint_accent_at(px: &mut [u8], icon: &[u8], accent: u16, side: usize) {
+    let Some((colors, icon)) = icon.split_at_checked(32) else { return };
+    blit(px, icon, &accent_table(colors, accent), side);
+}
+
+/// The color table of [`paint_accent`] for a baked icon's 32 palette bytes: index 0 the accent's disc, each
+/// step of the ink re-blended from the disc to the stroke.
+fn accent_table(colors: &[u8], accent: u16) -> [u16; 16] {
+    let ink_at = |i: usize| u16::from_le_bytes([colors[i * 2], colors[i * 2 + 1]]);
+    // the palette's ink is its farthest entry from the grey (baked from white, index 1..): find it by distance
+    let grey = rgb888(ICON_GREY);
+    let ink = {
+        let mut far = (0usize, -1i32);
+        for i in 1..16 {
+            let c = rgb888(ink_at(i));
+            let d: i32 = c.iter().zip(&grey).map(|(a, b)| (a - b) * (a - b)).sum();
+            if d > far.1 {
+                far = (i, d);
+            }
+        }
+        rgb888(ink_at(far.0))
+    };
+    let (disc, stroke) = (rgb888(icon_disc(accent)), rgb888(icon_stroke(accent)));
+    let mut table = [0u16; 16];
+    for (i, slot) in table.iter_mut().enumerate() {
+        if i == 0 {
+            *slot = icon_disc(accent);
+            continue;
+        }
+        let c = rgb888(ink_at(i));
+        // c sits on the grey->ink line: its share of ink by the widest channel, then disc->stroke at that share
+        let share = (0..3)
+            .map(|k| (c[k] - grey[k]).clamp(0, 255))
+            .zip((0..3).map(|k| (ink[k] - grey[k]).clamp(0, 255)))
+            .filter(|&(_, d)| d > 0)
+            .map(|(n, d)| n * 255 / d)
+            .max()
+            .unwrap_or(0);
+        *slot = rgb565([0, 1, 2].map(|k| (disc[k] * (255 - share) + stroke[k] * share) / 255));
+    }
+    table
 }
 
 /// A one-color icon in `color` in place of a decoded picture (RGB565 and alpha).
@@ -432,6 +596,79 @@ pub fn stencil(px: &mut [u8], color: u16, icon: &[u8]) {
     for (p, a) in px.chunks_exact_mut(3).zip(runs(icon)) {
         p[..2].copy_from_slice(&color.to_le_bytes());
         p[2] = a * 17;
+    }
+}
+
+/// The Watch 3 Pro's indexed pictures (resource type 0x2B: a 256-entry RGBA palette, then a byte of index a
+/// pixel; verified against the stock `bt_watch.res`). 1024 bytes of palette, then the pixels.
+pub const INDEXED_PALETTE: usize = 1024;
+
+/// Whether `px` is such a picture at the baked 96 px: the palette's transparent entry first (its alpha byte 0),
+/// then 9216 indices. Anything else is left alone rather than painted over.
+fn indexed(px: &[u8]) -> bool {
+    px.len() >= INDEXED_PALETTE + ICON_SIDE * ICON_SIDE && px[3] == 0
+}
+
+/// An app's icon in place of an indexed picture, through `table`: the palette becomes entry 0 transparent (the
+/// stock's corners stay transparent, told by its own index 0) and entries 1..=16 the table; each pixel keeps
+/// the stock's transparent-or-not and takes the baked icon's step. Edge antialiasing flattens to the baked
+/// icon's own steps, as the palette has no per-pixel alpha.
+fn paint_indexed_table(px: &mut [u8], icon: &[u8], table: &[u16; 16]) {
+    if !indexed(px) {
+        return;
+    }
+    let mut pal = [0u8; 4];
+    pal.copy_from_slice(&px[0..4]);
+    px[0..4].copy_from_slice(&[pal[0], pal[1], pal[2], 0]);
+    for (i, c) in table.iter().enumerate() {
+        let [r, g, b] = rgb888(*c);
+        px[4 * (i + 1)..4 * (i + 1) + 4].copy_from_slice(&[r as u8, g as u8, b as u8, 255]);
+    }
+    for (at, c) in px[INDEXED_PALETTE..INDEXED_PALETTE + ICON_SIDE * ICON_SIDE].iter_mut().zip(runs(icon)) {
+        if *at != 0 {
+            *at = c + 1;
+        }
+    }
+}
+
+/// [`paint`] for an indexed picture (the Watch 3 Pro's app-list icons mostly).
+pub fn paint_indexed(px: &mut [u8], icon: &[u8]) {
+    let Some((colors, icon)) = icon.split_at_checked(32) else { return };
+    let mut table = [0u16; 16];
+    for (i, s) in table.iter_mut().enumerate() {
+        *s = u16::from_le_bytes([colors[i * 2], colors[i * 2 + 1]]);
+    }
+    paint_indexed_table(px, icon, &table);
+}
+
+/// [`paint_accent`] for an indexed picture.
+pub fn paint_accent_indexed(px: &mut [u8], icon: &[u8], accent: u16) {
+    let Some((colors, icon)) = icon.split_at_checked(32) else { return };
+    paint_indexed_table(px, icon, &accent_table(colors, accent));
+}
+
+/// [`repaint`] for an indexed picture: each palette entry that is the stock accent blended with white takes
+/// the user's accent instead (its alpha stays). The Watch 3 Pro's pairing picture is one of these, orange
+/// included; greys decompose to themselves.
+pub fn repaint_indexed(px: &mut [u8], to: impl FnOnce() -> (u16, u16)) {
+    if !indexed(px) {
+        return;
+    }
+    let to = to();
+    let (from, new) = (rgb888(STOCK), rgb888(to.0));
+    for e in px[..INDEXED_PALETTE].chunks_exact_mut(4) {
+        if e[3] == 0 {
+            continue;
+        }
+        let [r, g, b] = [i32::from(e[0]), i32::from(e[1]), i32::from(e[2])];
+        // as in `repaint`: c = a * accent + w * white, by red and blue; green tells whether that is what it is
+        let a = ((r - b) * 255 / (from[0] - from[2])).max(0);
+        let w = r - a * from[0] / 255;
+        if b <= r + 16 && (g - a * from[1] / 255 - w).abs() <= 24 {
+            for i in 0..3 {
+                e[i] = ((a * new[i] + w * 255) / 255).clamp(0, 255) as u8;
+            }
+        }
     }
 }
 
@@ -454,18 +691,13 @@ mod tests {
     }
 
     #[test]
-    fn the_system_accent_is_soft() {
+    fn a_face_color_is_soft() {
         for c in (0..=0xFFFF).step_by(7) {
             let (color, ink) = soft(c);
             assert!(contrast_on_black(color) >= 9.0 && contrast_on_black(ink) <= 3.0, "{c:#x}");
         }
-        // the palette's eight stay eight, and what has no hue is neutral
-        let mut colors: Vec<_> = COLORS.iter().map(|c| soft(c.1).0).collect();
-        colors.sort();
-        colors.dedup();
-        assert_eq!(colors.len(), COLORS.len());
         assert_eq!(soft(STOCK).0, rgb565([0xFF, 0xB7, 0x87]));
-        // so do the ten of the face editor, and none is the stock accent, which the setters' hook looks for
+        // the ten of the face editor stay ten, and none is the stock accent, which the setters' hook looks for
         assert_eq!(FACE_SOFT.map(|c| format!("{c:#06X}")), FACE_WP2.map(|c| format!("{:#06X}", soft(c).0)));
         let mut faces = FACE_SOFT.to_vec();
         faces.sort();
@@ -476,6 +708,23 @@ mod tests {
         faces.sort();
         faces.dedup();
         assert!(faces.len() == 7 && !faces.contains(&STOCK));
+    }
+
+    #[test]
+    fn a_chosen_color_is_drawn_as_it_is() {
+        let face = Face { color: 2, ..Face::default() };
+        let ember = |choice, custom| Effective::new(Saved { choice, custom }, 0, Some(&face)).ember();
+        for (i, (name, rgb)) in COLORS.iter().enumerate() {
+            assert_eq!(ember(i as u8 + 1, None).0, *rgb, "{name}");
+        }
+        for c in 0..=0xFFFF {
+            let (color, ink) = ember(CUSTOM, Some(c));
+            assert_eq!(color, c);
+            let (a, b) = (contrast_on_black(color), contrast_on_black(ink));
+            assert!(a.max(b) / a.min(b) >= 3.0, "{c:#x} {ink:#x}");
+        }
+        assert_eq!(ember(FOLLOW_FACE, Some(0x07E0)), soft(FACE_WP2[1]));
+        assert_eq!(Effective::new(Saved::default(), 0, None).ember(), soft(STOCK));
     }
 
     #[test]
@@ -511,6 +760,105 @@ mod tests {
         paint(&mut px[..3], &icon); // a longer icon ends with the picture
         paint(&mut px, &[]);
         assert_eq!(px[..6], [3, 4, 17, 7, 8, 17]);
+    }
+
+    #[test]
+    fn paint_accent_tints_disc_and_stroke_from_the_accent() {
+        // grey disc (index 0, 0x2966) and a white ink with one halfway step, as icon-bake bakes fw/icons/mine
+        let mut icon = [0u8; 34];
+        let put = |icon: &mut [u8], i: usize, c: u16| icon[i * 2..i * 2 + 2].copy_from_slice(&c.to_le_bytes());
+        put(&mut icon, 0, ICON_GREY);
+        put(&mut icon, 1, rgb565([255, 255, 255]));
+        put(&mut icon, 2, rgb565([150, 150, 150]));
+        icon[32] = 0x00; // one pixel of index 0 (the disc)
+        icon[33] = 0x11; // one pixel of index 1 (the ink)
+        let mut px = [9u8; 6]; // two pixels, RGB565 + alpha
+        paint_accent(&mut px, &icon, 0x267C); // teal
+        assert_eq!(u16::from_le_bytes([px[0], px[1]]), icon_disc(0x267C), "the disc is the accent, dulled");
+        assert_eq!(u16::from_le_bytes([px[3], px[4]]), icon_stroke(0x267C), "the ink is the accent, vivid");
+        assert_ne!(icon_disc(0x267C), ICON_GREY);
+        assert_ne!(icon_stroke(0x267C), 0x267C);
+        // the disc is desaturated and dark, the stroke saturated and light, both in the accent's hue family
+        let (_, sd, ld) = hsl(icon_disc(0x267C));
+        let (_, ss, ls) = hsl(icon_stroke(0x267C));
+        let (_, sa, _) = hsl(0x267C);
+        assert!(sd < sa && ss > sa, "disc duller, stroke more saturated than the accent");
+        assert!(ld < ls && ld <= 40 && ls >= 160, "disc dark, stroke light");
+        // an achromatic accent keeps the stock grey disc and draws its own color as the stroke
+        assert_eq!(icon_disc(0xFFFF), ICON_GREY);
+        assert_eq!(icon_stroke(0xFFFF), 0xFFFF);
+        // a mid step lands between the disc and the stroke, and a short icon ends with the picture
+        icon[33] = 0x22;
+        paint_accent(&mut px, &icon, 0x267C);
+        let mid = u16::from_le_bytes([px[3], px[4]]);
+        let [r, g, b] = rgb888(mid);
+        let [dr, dg, db] = rgb888(icon_disc(0x267C));
+        let [sr, sg, sb] = rgb888(icon_stroke(0x267C));
+        let between = |v: i32, a: i32, b: i32| (a.min(b)..=a.max(b)).contains(&v);
+        assert!(between(r, dr, sr) && between(g, dg, sg) && between(b, db, sb), "{mid:#x}");
+        assert_ne!(mid, icon_disc(0x267C));
+        assert_ne!(mid, icon_stroke(0x267C));
+        paint_accent(&mut px[..3], &icon, 0x267C);
+        paint_accent(&mut px, &[], 0x267C);
+    }
+
+    #[test]
+    fn paint_at_scales_the_baked_icon_to_the_decoded_side() {
+        // a 96x96 baked icon: 2 px of index 0, 16 px of index 1, then index 0 again
+        let mut icon = vec![0u8; 32];
+        let put = |icon: &mut [u8], i: usize, c: u16| icon[i * 2..i * 2 + 2].copy_from_slice(&c.to_le_bytes());
+        put(&mut icon, 0, 0x1111);
+        put(&mut icon, 1, 0x2222);
+        icon.extend_from_slice(&[0x01, 0x1F]); // 2 px of 0, 16 px of 1
+        icon.extend_from_slice(&[0x0F; 600]); // index 0 to past the end
+        let mut px = vec![0u8; 160 * 160 * 3];
+        paint_at(&mut px, &icon, 160);
+        let at = |x: usize, y: usize| u16::from_le_bytes([px[3 * (y * 160 + x)], px[3 * (y * 160 + x) + 1]]);
+        assert_eq!(at(0, 0), 0x1111, "src (0,0) is index 0");
+        assert_eq!(at(3, 0), 0x1111, "src x=1 is still index 0");
+        assert_eq!(at(4, 0), 0x2222, "src x=2 is index 1");
+        assert_eq!(at(30, 0), 0x1111, "src x=18 is index 0 again");
+        assert_eq!(at(0, 2), 0x1111, "src row 1 is index 0");
+        assert_eq!(at(159, 159), 0x1111);
+        // at the baked side it is the plain blit
+        let mut px = vec![0u8; 96 * 96 * 3];
+        paint_at(&mut px, &icon, 96);
+        assert_eq!(u16::from_le_bytes([px[0], px[1]]), 0x1111);
+        assert_eq!(u16::from_le_bytes([px[6], px[7]]), 0x2222);
+    }
+
+    #[test]
+    fn painted_indexed_keeps_the_corners_transparent() {
+        // a stock indexed icon (96x96): entry 0 transparent, entry 1 the disc grey; indices: corner 0, then 1s
+        let mut px = vec![0u8; INDEXED_PALETTE + ICON_SIDE * ICON_SIDE];
+        px[4..8].copy_from_slice(&[0x1d, 0x1b, 0x1b, 0xfe]);
+        for p in &mut px[INDEXED_PALETTE + 1..] {
+            *p = 1;
+        }
+        let mut icon = vec![0u8; 32];
+        let put = |icon: &mut [u8], i: usize, c: u16| icon[i * 2..i * 2 + 2].copy_from_slice(&c.to_le_bytes());
+        put(&mut icon, 0, 0xFFFF); // disc white, index 0 of the baked icon
+        put(&mut icon, 1, 0x0000);
+        icon.extend_from_slice(&[0x0F, 0x0F]); // 32 px of index 0
+        paint_indexed(&mut px, &icon);
+        assert_eq!(&px[0..4], &[0, 0, 0, 0], "entry 0 stays transparent");
+        assert_eq!(&px[4..8], &[255, 255, 255, 255], "entry 1 is baked index 0, opaque");
+        assert_eq!(px[INDEXED_PALETTE], 0, "the corner stays transparent");
+        assert_eq!(px[INDEXED_PALETTE + 1], 1, "the disc takes baked index 0, at entry 1");
+        // a short buffer that is not an indexed picture is left alone
+        let mut short = [7u8; 64];
+        paint_indexed(&mut short, &icon);
+        assert_eq!(short, [7u8; 64]);
+        // repaint_indexed moves the stock accent in the palette and leaves the greys
+        let mut px = vec![0u8; INDEXED_PALETTE + ICON_SIDE * ICON_SIDE];
+        px[3] = 0;
+        let [r, g, b] = rgb888(STOCK);
+        px[4..8].copy_from_slice(&[r as u8, g as u8, b as u8, 0xFE]);
+        px[8..12].copy_from_slice(&[0x40, 0x40, 0x40, 0xFF]);
+        repaint_indexed(&mut px, || (0x267C, 0));
+        let [tr, tg, tb] = rgb888(0x267C);
+        assert_eq!(&px[4..7], &[tr as u8, tg as u8, tb as u8], "the accent entry took the user's");
+        assert_eq!(&px[8..11], &[0x40, 0x40, 0x40], "the grey stayed");
     }
 
     #[test]
@@ -722,17 +1070,15 @@ mod tests {
         assert_eq!(u32::from_le_bytes(out[..4].try_into().unwrap()), MAGIC);
         assert_eq!((out[4], out[5], u16::from_le_bytes([out[6], out[7]]), out[8], out[9]), (6, SOURCE_USER, 0x6D1F, COUNT, 1));
         assert!(out[10..].iter().all(|&b| b == 0));
-        assert!(color_response(2, false, &mut out));
+        assert!(color_response(2, &mut out));
         assert_eq!((u16::from_le_bytes([out[4], out[5]]), out[6]), (0xFA6D, 3));
         assert_eq!(&out[8..11], b"Red");
         assert!(out[11..].iter().all(|&b| b == 0));
-        assert!(!color_response(0, false, &mut out) && !color_response(u16::from(COUNT) + 1, false, &mut out));
-        // Ember: the palette, the face and the accent in the tones the system draws
-        assert!(color_response(2, true, &mut out));
-        assert_eq!(out[4..6], soft(0xFA6D).0.to_le_bytes());
+        assert!(!color_response(0, &mut out) && !color_response(u16::from(COUNT) + 1, &mut out));
+        // Ember: the face's color in its soft tone, the user's as it is
         let face = Face { color: 2, ..Face::default() };
         let e = Effective::new(Saved { choice: CUSTOM, custom: Some(0x07E0) }, 0, Some(&face)).softened();
-        assert_eq!((e.rgb, e.face_rgb, e.custom), (soft(0x07E0).0, FACE_SOFT[1], Some(0x07E0)));
+        assert_eq!((e.rgb, e.face_rgb, e.custom), (0x07E0, FACE_SOFT[1], Some(0x07E0)));
         assert_eq!(Effective::new(Saved::default(), 0, None).softened().face_rgb, 0);
     }
 

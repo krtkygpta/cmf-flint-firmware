@@ -4,8 +4,12 @@ use wp2_core::pkg::{check_slot, parse_header, HEADER_SIZE};
 // only the first 16 (`StubRam::slots`)
 pub const ROWS: usize = if cfg!(feature = "wp3") { wp2_core::model::WP3.app_slots } else { wp2_core::model::WP2.app_slots } as usize;
 
-// the most rows the list shows: "Hidden apps" has installed and stock apps
-pub const LIST: usize = if cfg!(feature = "wp3") { ROWS } else { ROWS + wp2_core::hidden::ROWS as usize };
+// the most rows the list shows: "Hidden apps" has installed and stock apps (30 stock rows on the Watch 3 Pro)
+pub const LIST: usize = if cfg!(feature = "wp3") { ROWS + 30 } else { ROWS + wp2_core::hidden::ROWS as usize };
+
+/// This model's stock rows and its Settings row (hidden.rs): 25/24 on the Watch Pro 2, 30/28 on the Watch 3 Pro.
+pub const STOCK_ROWS: u8 = if cfg!(feature = "wp3") { 30 } else { wp2_core::hidden::ROWS };
+pub const SETTINGS_ROW: u8 = if cfg!(feature = "wp3") { 28 } else { wp2_core::hidden::SETTINGS };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Entry {
@@ -19,16 +23,19 @@ pub struct Entry {
 }
 
 // a stock app's Entry (stub 43, `lv::stock_apps`): this + its row in the stock list in place of a slot, so slot + 1 is the
-// stub's launch code as for an app
-const STOCK_SLOT: u8 = wp2_core::layout::LAUNCH_STOCK - 1;
+// stub's launch code as for an app. The Watch 3 Pro's stock base differs (layout::LAUNCH_STOCK_WP3, stub 49).
+pub const STOCK_SLOT: u8 = if cfg!(feature = "wp3") {
+    wp2_core::layout::LAUNCH_STOCK_WP3 - 1
+} else {
+    wp2_core::layout::LAUNCH_STOCK - 1
+};
 
 impl Entry {
     pub fn stock_row(&self) -> Option<u8> {
-        self.slot.checked_sub(STOCK_SLOT).filter(|&i| i < wp2_core::hidden::ROWS)
+        self.slot.checked_sub(STOCK_SLOT).filter(|&i| i < STOCK_ROWS)
     }
 
     /// its bit in wp2_core::hidden
-    #[cfg_attr(feature = "wp3", allow(dead_code))]
     pub fn hide_bit(&self) -> u8 {
         self.stock_row().unwrap_or(wp2_core::hidden::slot(self.slot))
     }
@@ -151,8 +158,8 @@ pub type Text = [u8; 50];
 
 // the shown names of `lv::stock_apps`, by stock row: longer than Entry::name in some languages
 #[cfg(target_os = "none")]
-fn stock_names() -> &'static mut [Text; wp2_core::hidden::ROWS as usize] {
-    static mut NAMES: [Text; wp2_core::hidden::ROWS as usize] = [[0; 50]; wp2_core::hidden::ROWS as usize];
+fn stock_names() -> &'static mut [Text; STOCK_ROWS as usize] {
+    static mut NAMES: [Text; STOCK_ROWS as usize] = [[0; 50]; STOCK_ROWS as usize];
     unsafe { &mut *core::ptr::addr_of_mut!(NAMES) }
 }
 
@@ -322,27 +329,27 @@ pub mod lv {
     pub type Obj = *mut c_void;
     pub type Cb = extern "C" fn(*mut c_void);
 
-    const FLAG_HIDDEN: u32 = 1;
+    pub const FLAG_HIDDEN: u32 = 1;
     // cleared on the icon so a press on it goes to the row
-    const FLAG_CLICKABLE: u32 = 2;
+    pub const FLAG_CLICKABLE: u32 = 2;
     // LV_OBJ_FLAG_USER_4: registers the object as the knob object; the crown scrolls it (docs/recon-lvgl.md)
     pub const FLAG_KNOB: u32 = 1 << 30;
     pub const CLICKED: u32 = 7;
     pub const LONG_PRESSED: u32 = 5;
-    const STATE_PRESSED: u32 = 0x20;
+    pub const STATE_PRESSED: u32 = 0x20;
     const LONG_DOT: u32 = 1;
-    const ALIGN_CENTER: u32 = 2;
+    pub const ALIGN_CENTER: u32 = 2;
     const ALIGN_RIGHT: u32 = 3;
     const ALIGN_CENTER_OBJ: u32 = 9;
-    const BLACK: u32 = 0x0000;
-    const WHITE: u32 = 0xFFFF;
-    const GREY: u32 = 0x8C92; // #8E9196
+    pub const BLACK: u32 = 0x0000;
+    pub const WHITE: u32 = 0xFFFF;
+    pub const GREY: u32 = 0x8C92; // #8E9196
     // stock accent (wp2_core::accent::STOCK): the emulator shows it as (160, 43, 15), i.e. RGB565 31/17/3; now the
     // destructive button's color, the title draws the user's accent
-    const RED: u32 = 0xFA23;
+    pub const RED: u32 = 0xFA23;
     // stock Settings row: the emulator frame reads (26, 28, 31), white reads 160, so RGB565 5/11/6
-    const ROW_BG: u32 = 0x2966;
-    const ROW_PRESSED: u32 = 0x4229;
+    pub const ROW_BG: u32 = 0x2966;
+    pub const ROW_PRESSED: u32 = 0x4229;
     // letter circle of an app without an icon: #52555A, lighter than the row
     const LETTER_BG: u32 = 0x52AB;
     const CF_TRUE_COLOR_ALPHA: u32 = 5;
@@ -350,8 +357,8 @@ pub mod lv {
     // RGB565+A8 only behind that header, the hardware ignores it (applist-style, docs/recon.md)
     const HEAD: usize = 64;
     const BLOCK: u32 = HEAD as u32 + ICON_BYTES;
-    #[cfg(not(feature = "wp3"))] const FONT_PATH: &[u8] = b"/NAND:A/font32M.font\0"; #[cfg(feature = "wp3")] const FONT_PATH: &[u8] = b"/NAND:B/font32M.font\0";
-    #[cfg(not(feature = "wp3"))] const SMALL_PATH: &[u8] = b"/NAND:A/font24M.font\0"; #[cfg(feature = "wp3")] const SMALL_PATH: &[u8] = b"/NAND:B/font24M.font\0";
+    #[cfg(not(feature = "wp3"))] pub const FONT_PATH: &[u8] = b"/NAND:A/font32M.font\0"; #[cfg(feature = "wp3")] pub const FONT_PATH: &[u8] = b"/NAND:B/font32M.font\0";
+    #[cfg(not(feature = "wp3"))] pub const SMALL_PATH: &[u8] = b"/NAND:A/font24M.font\0"; #[cfg(feature = "wp3")] pub const SMALL_PATH: &[u8] = b"/NAND:B/font24M.font\0";
 
     // repr(C): the e2e probe reads it by offset
     #[repr(C)]
@@ -436,17 +443,16 @@ pub mod lv {
 
     /// The stock apps in `mask` (a bit per stock row) as list rows, with their icons and names in the watch's language from
     /// the stock list's own resources (docs/recon.md "Stock app list"), after the rows `out` has from `scan`.
-    #[cfg(not(feature = "wp3"))]
     pub fn stock_apps(mask: u32, out: &mut [Option<Entry>; LIST]) {
         let first = out.iter().flatten().count();
         let mut scene = [0u32; 3];
         let lang = stock!(SCENE_LANG, fn() -> u32)();
-        let open = stock!(SCENE_OPEN, fn(u32, *mut u32, u32, u32, u32) -> i32)(APPLIST_SCENE, scene.as_mut_ptr(), SCENE_STY,
+        let open = stock!(SCENE_OPEN, fn(u32, *mut u32, u32, u32, u32) -> i32)(crate::plat::HEAP_MODEL.applist_scene, scene.as_mut_ptr(), SCENE_STY,
                                                                               SCENE_RES, lang) >= 0;
-        for (row, i) in (0..wp2_core::hidden::ROWS).filter(|i| mask & 1 << i != 0).enumerate() {
+        for (row, i) in (0..STOCK_ROWS).filter(|i| mask & 1 << i != 0).enumerate() {
             let row = first + row;
             // {icon id, label id, target}
-            let ids = APPLIST_TABLE + 12 * u32::from(i);
+            let ids = crate::plat::HEAP_MODEL.applist_table + 12 * u32::from(i);
             let (mut img, mut name) = ([0u32; 3], [0u32; 2]);
             let mut icon = null_mut();
             if open && stock!(SCENE_IMGS, fn(*mut u32, u32, *mut u32, u32, u32) -> i32)(scene.as_mut_ptr(), ids, img.as_mut_ptr(), 0, 1) >= 0 {
@@ -537,31 +543,31 @@ pub mod lv {
         u.thumb_dsc = [NO_DSC; LIST];
     }
 
-    fn style(obj: Obj, prop: u32, value: u32, selector: u32) {
+    pub fn style(obj: Obj, prop: u32, value: u32, selector: u32) {
         stock!(LV_OBJ_SET_LOCAL_STYLE_PROP, fn(Obj, u32, u32, u32))(obj, prop, value, selector)
     }
 
-    fn place(obj: Obj, x: i32, y: i32, w: i32, h: i32) -> Obj {
+    pub fn place(obj: Obj, x: i32, y: i32, w: i32, h: i32) -> Obj {
         stock!(LV_OBJ_SET_POS, fn(Obj, i32, i32))(obj, x, y);
         stock!(LV_OBJ_SET_SIZE, fn(Obj, i32, i32))(obj, w, h);
         obj
     }
 
-    fn panel(parent: Obj, x: i32, y: i32, w: i32, h: i32, color: u32) -> Obj {
+    pub fn panel(parent: Obj, x: i32, y: i32, w: i32, h: i32, color: u32) -> Obj {
         let o = place(stock!(LV_OBJ_CREATE, fn(Obj) -> Obj)(parent), x, y, w, h);
         style(o, LV_STYLE_BG_COLOR, color, 0);
         style(o, LV_STYLE_BG_OPA, 0xFF, 0);
         o
     }
 
-    fn label(parent: Obj, x: i32, y: i32, w: i32, h: i32, text: &Text) -> Obj {
+    pub fn label(parent: Obj, x: i32, y: i32, w: i32, h: i32, text: &Text) -> Obj {
         let l = stock!(LV_LABEL_CREATE, fn(Obj) -> Obj)(parent);
         stock!(LV_LABEL_SET_LONG_MODE, fn(Obj, u32))(l, LONG_DOT);
         set_text(l, text);
         place(l, x, y, w, h)
     }
 
-    fn set_text(l: Obj, text: &Text) {
+    pub fn set_text(l: Obj, text: &Text) {
         stock!(LV_LABEL_SET_TEXT, fn(Obj, *const u8))(l, text.as_ptr())
     }
 
@@ -665,14 +671,8 @@ pub mod lv {
             label(cont, COL_X + TEXT_X, TOP + PITCH * off + ty, NAME_W + 8 + VER_W, lh,
                   &text(if hidden { b"No hidden apps" } else { b"No apps" }));
         }
-        // as the stock app list (0x1005EFA6); the bar also gives the list the knob flag
-        let bar = stock!(JX_SCROLL_BAR_CREATE, fn(Obj) -> Obj)(scr);
-        stock!(LV_OBJ_SET_SIZE, fn(Obj, i32, i32))(bar, 462, 462);
-        stock!(JX_SCROLL_BAR_SET_SCROLL_OBJ, fn(Obj, Obj))(bar, cont);
-        stock!(JX_SCROLL_BAR_SET_KNOB, fn(Obj, bool))(bar, true);
-        stock!(LV_OBJ_ALIGN, fn(Obj, u32, i32, i32))(bar, ALIGN_CENTER_OBJ, 0, 0);
         u.cont = cont;
-        u.bar = bar;
+        u.bar = scroll_bar(scr, cont);
     }
 
     // The action sheet over the list after a long press, for list row `row`: the app's icon, name and size, then
@@ -744,22 +744,28 @@ pub mod lv {
         // the list's knob and bar give way to the sheet's (as `build`); the last knob object registered wins
         stock!(LV_OBJ_CLEAR_FLAG, fn(Obj, u32))(u.cont, FLAG_KNOB);
         stock!(LV_OBJ_ADD_FLAG, fn(Obj, u32))(u.bar, FLAG_HIDDEN);
-        let bar = stock!(JX_SCROLL_BAR_CREATE, fn(Obj) -> Obj)(scr);
-        stock!(LV_OBJ_SET_SIZE, fn(Obj, i32, i32))(bar, 462, 462);
-        stock!(JX_SCROLL_BAR_SET_SCROLL_OBJ, fn(Obj, Obj))(bar, c);
-        stock!(JX_SCROLL_BAR_SET_KNOB, fn(Obj, bool))(bar, true);
-        stock!(LV_OBJ_ALIGN, fn(Obj, u32, i32, i32))(bar, ALIGN_CENTER_OBJ, 0, 0);
+        let bar = scroll_bar(scr, c);
         stock!(LV_DISP_ADD_KNOB_OBJ, fn(Obj))(c);
         u.confirm = c;
         u.confirm_bar = bar;
     }
 
+    // as the stock app list (0x1005EFA6); the bar also gives the list the knob flag
+    pub fn scroll_bar(scr: Obj, list: Obj) -> Obj {
+        let bar = stock!(JX_SCROLL_BAR_CREATE, fn(Obj) -> Obj)(scr);
+        stock!(LV_OBJ_SET_SIZE, fn(Obj, i32, i32))(bar, 462, 462);
+        stock!(JX_SCROLL_BAR_SET_SCROLL_OBJ, fn(Obj, Obj))(bar, list);
+        stock!(JX_SCROLL_BAR_SET_KNOB, fn(Obj, bool))(bar, true);
+        stock!(LV_OBJ_ALIGN, fn(Obj, u32, i32, i32))(bar, ALIGN_CENTER_OBJ, 0, 0);
+        bar
+    }
+
     // a filled circle of `d` px; the glyphs are built of these and of rounded bars, as Storage's
-    fn disc(parent: Obj, x: i32, y: i32, d: i32, color: u32) -> Obj {
+    pub fn disc(parent: Obj, x: i32, y: i32, d: i32, color: u32) -> Obj {
         bar(parent, x, y, d, d, color, d / 2)
     }
 
-    fn bar(parent: Obj, x: i32, y: i32, w: i32, h: i32, color: u32, radius: i32) -> Obj {
+    pub fn bar(parent: Obj, x: i32, y: i32, w: i32, h: i32, color: u32, radius: i32) -> Obj {
         let o = panel(parent, x, y, w, h, color);
         style(o, LV_STYLE_RADIUS, radius as u32, 0);
         stock!(LV_OBJ_CLEAR_FLAG, fn(Obj, u32))(o, FLAG_CLICKABLE);

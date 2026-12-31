@@ -36,9 +36,11 @@ blob_at = 0x10270000
 nand2 = true             # optional: the rest of res_e is /NAND2:, a FAT volume the stub mounts (below)
 res_e = { "L.pkg" = "target/loader.wp2app" }  # optional: files packed as SDFS into res_e, read via /NAND:E/<name> (figOS: S.pkg)
 emoji = "fw/emoji/twemoji.png"  # optional: built-in emoji (docs/emoji.md)
+loader = "target/loader.wp2app"  # optional: the App Loader at the end of app.bin (below)
 
 [wp3]                    # Watch 3 Pro, stock 1.0.1.77
 stub = "fmc-wp3-stub"    # with the stub of Ember also drop_views, keep_widgets, res_e and fonts
+loader = "target/loader-wp3.wp2app"
 ```
 
 Unknown keys are refused. A model whose stock image is missing from cmf-watch-utils is skipped with a note.
@@ -53,6 +55,23 @@ uv run --locked wp2apps build firmwares/<name> [--ota]   # the firmware alone (i
 
 Cargo runs from `fw/` (`fw/.cargo/config.toml`: target, link script, `fw/target`); the workspace root is the
 repository's `Cargo.toml`, so `firmwares/*/wp2-stub` and `firmwares/*/wp3-stub` are members without listing them.
+
+## The App Loader comes with the firmware
+
+One install is enough: every firmware has the App Loader in it, and the stub puts it in the loader's slot at the face's
+first load when that is empty or holds a lower package version. One with the same or a higher version, from the store,
+stays; so does everything else on the watch. The phone's app order is in the loader package
+([app-order.md](app-order.md)), so FMC Companion sends it again after the firmware put its own copy in.
+
+- FMC on both watches and Ember on the Watch 3 Pro (stub 58): `loader` in `firmware.toml`, about 100 KB at the very end of
+  app.bin with a trailer `"WP2L"`, u32 size (`firmware.add_loader`, `fw/wp2-core/src/bundled.rs`). It goes out in
+  `TEMP.bin`, so the stock's resources are not sent again. e2e: tests/test_bundled_loader_e2e.py.
+- Cinder and Ember on the Watch Pro 2 (stub 37): `L.pkg` in res_e, which they replace anyway ("Deleted stock apps" below).
+  Ember's app.bin has no room for it: with its font, the emoji and a loader it would be 25 KB over the 0x34B000 partition.
+
+The version is `loader_version` in `scripts/build-fw`. **Raise it with every change of the loader that is to reach the
+watches**: a watch keeps a loader of the same version. A host takes "the firmware has its own loader" from stub 58 on
+(or, before that, from `wp2apps volume` = `mounted`) and offers the store's only when its version is higher.
 
 ## A new firmware
 
@@ -92,9 +111,9 @@ from `/NAND:/wp2apps` to `/NAND2:/wp2apps`. From then on installs, data and widg
 `StubRam::volume`). A file is deleted only after its copy is whole, so a reset in the move costs nothing: the next boot
 goes on. The loader (`L.pkg`), shell and settings files stay on `/NAND:`.
 
-An older App Loader would look for the apps on `/NAND:`, so such a firmware carries its own (`res_e = { "L.pkg" = … }`):
-the stub puts it in place of an installed one with a lower package version, or of none. That version is 8: 2 came with
-the volume, 3 with the hour format, 5 with hiding stock apps, 6 with stub 44's slides (4 was a draft of them), 7 with stub 45's alarms, 8 with ongoing activities (`loader_version` in `scripts/build-fw`); raise it when the firmware needs a newer loader. One with the same or a
+An older App Loader would look for the apps on `/NAND:`, so such a firmware carries its own (`res_e = { "L.pkg" = â€¦ }`):
+the stub puts it in place of an installed one with a lower package version, or of none. That version is 11: 2 came with
+the volume, 3 with the hour format, 5 with hiding stock apps, 6 with stub 44's slides (4 was a draft of them), 7 with stub 45's alarms, 8 with ongoing activities, 9 with hiding installed apps, 10 with custom vibration, 11 with a chosen accent drawn as it is (`loader_version` in `scripts/build-fw`); raise it when the firmware needs a newer loader. One with the same or a
 higher version, from the store, stays.
 
 Stub 37 was Ember's alone and 38 every other firmware's, without the volume: a loader asks `layout::has_volume(version)`
@@ -110,12 +129,23 @@ tests/test_nand2_e2e.py.
 
 A screen opened by a tap slides in from the right over the one it leaves, which goes dark; back is the mirror. The
 crown's app list comes out of the dark as the face shrinks into it, and the other way round (header field `de`), and so do
-the stock's boxes over any screen (`boxes`): messages, calls, the charger.
+the stock's boxes over any screen (`boxes`): messages, calls, the charger. All of it moves on springs with Wear OS's
+numbers, as in figOS (stub 55, `wp2_core::fx`): slides stop dead, zooms go a few px past their place and back.
 A right drag that starts at the left edge moves the screen with the finger (`gesture: Some(&swipe::GESTURE)`): let go
-past a third of the width, or flicked, it slides out and gets the stock back key, else it slides back. Every other
-gesture goes to the stock's callbacks. Needs `push`, `pop` (header version 22) and `post` together
+past a third of the width, or flicked, it slides out at the finger's speed and gets the stock back key, else it slides
+back. Every other gesture goes to the stock's callbacks; what those move (quick settings, messages, the face's pages)
+goes on from the finger's speed on the same spring once let go (stub 57). Needs `push`, `pop`, `de` (header version 22)
+and `post` together
 (`fw/wp2-stub/src/fx.rs`). Findings: docs/recon.md "Transitions on the composer"; e2e: tests/test_open_anim_e2e.py,
 tests/test_cinder_swipe_e2e.py.
+
+## Charging screen (Ember, Watch Pro 2)
+
+`charge: Some(charge::wp2_charge)` (header version 26, stub 54) puts the screen by
+[@krtkygpta](https://github.com/krtkygpta) (from [cmf-flint-firmware](https://github.com/krtkygpta/cmf-flint-firmware),
+MIT) in place of the stock's: the time in two rows, the day and the month beside it, the bolt and the percent, and the
+charge as an arc of the accent at the rim. A tap or the crown closes it. Name the author in the release notes. Findings:
+docs/recon.md "Charging screen"; e2e: tests/test_ember_charge_e2e.py.
 
 ## Stock app list
 
@@ -147,8 +177,11 @@ The state is a u64 in `/NAND:/wp2apps/hide.cfg` (`wp2_core::hidden`): a bit per 
 list. An update of an app keeps it hidden; when it is deleted, or another app takes its slot, the bit goes (`ble.rs`
 `drop_data`, the loader's Delete). There is no new hook: `app_rows` and `grid_apps` leave the hidden ones out, and a firmware
 takes the Settings row with `settings_layout: Some(settings::wp2_settings_layout_hidden)`. The loader takes the stock icons
-and names (in the watch's language) from the stock list's own scene. FMC and the Watch 3 Pro do not have it. e2e:
-tests/test_hidden_apps_e2e.py.
+and names (in the watch's language) from the stock list's own scene. FMC does not have it. On the Watch 3 Pro (Ember and
+Flint from stub 61) the same file serves its 30 rows (Settings at 28), the stub reads it at every layout of the List and
+the Grid (`applist::app_rows_hide` / `app_grid_hide`), a long press on a stock row or icon offers "Hide", and the
+"Hidden apps" row is setlist_view's 16th (stub 61, header 0x13; `settings.rs` in the Ember WP3 stub). e2e:
+tests/test_hidden_apps_e2e.py (WP2), tests/test_ember_wp3_e2e.py (WP3).
 
 Watch 3 Pro (FMC, stub 21): the List style always shows a row per installed app first, with its package icon and its
 name as a title (`word-guess` as "Word Guess"), in the phone's order (`docs/app-order.md`), then the "Apps" row (the
@@ -158,7 +191,7 @@ right swipe). The rows follow installs, removes and order changes at the next op
 single "Apps" icon (`docs/recon.md`, "Watch 3 Pro (1.0.1.77): a row per app").
 
 Release: FMC and Cinder go through `.github/workflows/fmc-release.yml` and `scripts/publish-fmc`. Cinder is the model
-`cinder` there, firmware only (it takes the Watch Pro 2 App Loader): one FMC record of kind `custom` (FMC Companion
+`cinder` there, firmware only (it carries the Watch Pro 2 App Loader): one FMC record of kind `custom` (FMC Companion
 offers only the newest `patched` record, so FMC users are never offered Cinder), its id in the repository variable
 `FMC_LIVE_PATCHED_CINDER`, tags `cinder-stub-vN`, a concurrency group of its own.
 
@@ -184,12 +217,19 @@ and 25, two of 24:
   Greek, Hebrew, Thai and what else Flex lacks. The digits of the widgets (`num18M`, `num24M`, `num28M`, `num36L`,
   `num36M`) are ours too, a pixel higher in the line where they need it. Arabic, Devanagari, Chinese, Japanese, Korean
   and the other digits (`num*`, `nm*`: stopwatch, timer) stay the stock's. `scripts/font-bake FIGOS GOOGLESANS` draws `fw/fonts` and the quick settings' own font and icons again.
-- `accent: Some(&accent::HOOKS)`: the stock's orange is the user's accent, in figOS's soft tones (docs/accent-color.md
+- `accent: Some(&accent::HOOKS)`: the stock's orange is the user's accent, or the face's color in figOS's soft tones (docs/accent-color.md
   "Ember: the whole system"). The App Loader answers apps in the same tones.
-- The same picture hook puts our icons over the stock's (Watch Pro 2, stub 51): in the app list and the Grid in figOS's
-  look, Material Symbols on dark discs; in Settings plain white ones, a little larger than the stock's. Our own rows
-  there have theirs too (`settings.rs` `own_icon`). Sources and rules: `fw/icons/README.md`; `scripts/icon-bake` packs them (18 KB). e2e:
-  tests/test_ember_icons_e2e.py.
+- The same picture hook puts our icons over the stock's (Watch Pro 2, stubs 51 and 60; the Watch 3 Pro too, stub 62):
+  in the app list and the Grid, by "Icon type" in Settings (`icon_menu.rs` there, a row here; stub 60; one byte in
+  `/NAND:/wp2apps/icons.cfg`, no file = FMC):
+  Accent, Hugeicons Stroke Rounded glyphs tinted by the system accent (`fw/icons/mine`;
+  `accent::paint_accent` blends each ink step between the accent's disc and stroke, one hue: the disc
+  desaturated and dark, the stroke saturated and light);
+  FMC (the default), figOS's Material Symbols on dark discs (`fw/icons/apps`, stub 51's set); or Stock, the stock's own
+  pictures (the repaint still recolors their accent). In Settings the rows' glyphs are plain white ones, a little
+  larger than the stock's, in Accent and FMC; Stock restores them, ours included. Our own rows there have theirs too
+  (`settings.rs` `own_icon`). Sources and rules: `fw/icons/README.md`; `scripts/icon-bake` packs them (19 KB a set).
+  e2e: tests/test_ember_icons_e2e.py.
 - `scroll_bar: Some(&scrollbar::HOOKS)`: figOS's scroll bar at 3 o'clock (`fw/wp2-core/src/scrollbar.rs`) in place of
   the look of the stock's `jx_scroll_bar`, so every list has it: the stock's, the App Loader's and the apps'. It fades in
   and out, and the thumb gets shorter when a list is pulled past its end. The widget itself stays the stock's
@@ -214,22 +254,41 @@ and 25, two of 24:
 - "Activity" in the stock Settings (`settings::wp2_settings_layout_activity`) opens our screen with the settings of the
   two above (`activity_menu.rs`): "View", rings or arcs, and "Colors", the Apple Watch's or the accent
   (docs/accent-color.md). It lives in the place of a deleted view, `0x8F`, which is why `gone_view` is
-  `activity_menu::wp2_gone_view` here. One byte in `/NAND:/wp2apps/rings.cfg`: bit 0 arcs, bit 1 accent.
+  `icon_menu::wp2_icon_gone_view` here (it dispatches `0x8C` to "Icon type" and the rest to Activity's). One byte
+  in `/NAND:/wp2apps/rings.cfg`: bit 0 arcs, bit 1 accent.
 
-On the Watch 3 Pro (`wp3-stub`, stub header 0x11) it is FMC's Watch 3 Pro stub plus the quick settings, the player, the accent, the
+On the Watch 3 Pro (`wp3-stub`, stub header 0x13) it is FMC's Watch 3 Pro stub plus the quick settings, the player, the accent, the
 scroll bar, the page dots, the slot frame and the text fonts, out of the same sources as on the Watch Pro 2:
 `fw/wp2-stub/src/{shade,music,accent,scrollbar,dots,frame,font}.rs` take everything that differs between the watches from the
 stub's own `stock.rs`. `[wp3]` in `firmware.toml` takes `drop_views`, `keep_widgets`, `res_e` and `fonts` as `[wp2]` does.
 What is different there:
 
 - The same stock apps are deleted, but the Recorder stays: on this watch the app API has no files (docs/abi-1.4.md
-  "Watch models"), so no app could take its place; Exercise is deleted here. Left are Heart Rate, Blood Oxygen, Active
-  Score, Activity, Sleep, Stress, Recorder, Phone Call, Music, Stopwatch, Timers, Alarms, Find My Phone and Settings, in
-  the List and in the Grid, where the installed apps have their icons too (`KEEP` in the stub, `applist::app_rows` and
-  `app_grid` in FMC's).
+  "Watch models"), so no app could take its place. Exercise, AI Coach and Exercise Records stay too (stub 61) â€”
+  their views leave `drop_views` and rows 0/1/2 join `KEEP` â€” without their `.ajs` videos, as on the Watch Pro 2:
+  `res_e` still carries only the fonts, and `sport_prepartion_view` carries on without `/NAND:E/<n>.ajs`.
+  Left are Exercise, AI Coach, Exercise Records, Heart Rate, Blood Oxygen, Active Score, Activity, Sleep, Stress,
+  Recorder, Phone Call, Music, Stopwatch, Timers, Alarms, Find My Phone and Settings, in the List and in the Grid,
+  where the installed apps have their icons too (`KEEP` in the stub, `applist::app_rows_hide` and
+  `app_grid_hide` in FMC's, with the hidden mask). There is no sport widget in this watch's registry (ids 0..23);
+  the cards of Exercise and AI Coach are views, kept by leaving them out of `drop_views`.
+- "Icon type" (stub 62): a 17th Settings row (below "Hidden apps", stub 61) cycles Accent/FMC/Stock in place -
+  one tap, the subtitle follows, and the loader writes `icons.cfg` and pops back (`ICON_TYPE_TAP`). The app
+  list's icons are mostly indexed pictures here (resource type 0x2B: a 256-entry RGBA palette then a byte of
+  index a pixel; PIC851..880), painted through their palette (`accent::paint_indexed`), the Grid's are their
+  own 160 px pictures (PIC881..910, `accent::paint_at` upscales the baked 96). The fifteen rows that have a
+  baked icon are ours in Accent and FMC; the other fifteen keep the stock's, repainted in the accent. The
+  Settings rows' glyphs stay the stock's here (no baked set for them on this watch yet). The stub carries
+  both baked sets now, so `WP3_STUB_MAX` is 0x38000 (232 KiB; the partition's tail after app.bin is 0x8DD80).
+- The accent reaches more of the stock UI (stub 62): every `b.w` tail call of the `lv_obj_set_style_*` wrappers
+  to `lv_obj_set_local_style_prop` (51 sites) and of the `lv_style_set_*` wrappers to
+  `lv_style_set_prop_internal` (22), where 8 and 1 were hooked before. The hooks swap only the stock accent
+  literal, so other values pass through; this is what made the Bluetooth pairing popup follow the accent here,
+  as it does on the Watch Pro 2 (it stayed the stock orange). Indexed pictures in general now take the
+  palette repaint too (`accent::repaint_indexed`).
 - Messages are in `sans36` at 2 bits a pixel, made of `font36`'s letters.
 - No `/NAND2:`: this watch has 31 MB for apps already, and its stock has a `/NAND2:` of its own, the Recorder's. No
-  loader in res_e: the App Loader comes over BLE.
+  loader in res_e: it is at the end of app.bin.
 - Opening and going back are the stock's own animations.
 
 Findings: docs/recon.md "Watch 3 Pro: Ember"; e2e: tests/test_ember_wp3_e2e.py.

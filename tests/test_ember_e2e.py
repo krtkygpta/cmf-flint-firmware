@@ -33,6 +33,14 @@ def shade_clock(emu, get_child: int, text: int) -> str:
     return emu.peek(harness.u32(emu, label + text), 6).split(b"\0")[0].decode()
 
 
+def fake_battery(app: bytes, cell: int) -> bytes:
+    """`app` with ux2sys's battery property (0x0A, handler 0x100E1DE8) read from `cell`: u8 percent, u8 charging."""
+    at = 0x100E1DE8 - 0x10000000
+    # ldr r3, =cell; ldrh r2, [r3]; strh r2, [r0]; movs r3, #0; strb r3, [r0, #2]; movs r0, #0; bx lr; nop
+    code = struct.pack("<8HI", 0x4B03, 0x881A, 0x8002, 0x2300, 0x7083, 0x2000, 0x4770, 0xBF00, cell)
+    return app[:at] + code + app[at + len(code):]
+
+
 @skipUnless(harness.E2E, "set WP2_E2E=1 (needs the emulator and gdb)")
 class EmberTest(unittest.TestCase):
     def test_quick_settings(self):
@@ -109,6 +117,28 @@ class EmberTest(unittest.TestCase):
             self.assertNotIn("FATAL", uart.upper())
             self.assertEqual(uart.count("*** Booting Zephyr"), 1, "guest rebooted")
 
+    def test_battery_icon(self):
+        """The quick settings' battery icon: the nearest of seven steps, the bolt, the exclamation up to 10 %."""
+        OUT.mkdir(parents=True, exist_ok=True)
+        cell = harness.STUB_RAM + 0xE80  # past StubRam
+        app = fake_battery((paths.ROOT / "target/ember/app-wp2.bin").read_bytes(), cell)
+        with harness.Emu("ember-battery", nor=firmware.stage_nor(harness.stock_nor(), app)) as emu:
+            emu.wait_uart("launcher enter", 400)
+            emu.keep_awake()
+            # percent, charging -> the glyph past U+E100: 1..6 bars, 7 full, 8 charging, 9 critical
+            for percent, charging, glyph in ((10, 0, 9), (11, 0, 1), (22, 0, 2), (50, 0, 4), (80, 0, 6), (92, 0, 6),
+                                             (93, 0, 7), (100, 0, 7), (5, 2, 8), (100, 3, 8)):
+                emu.poke(cell, bytes([percent, charging]))
+                harness.swipe(emu, 233, 40, 233, 420, steps=4, pause=1.5)
+                self.assertEqual(harness.focused(emu), CTRL_VIEW)
+                pill = emu.call(GET_CHILD, harness.u32(emu, harness.STUB_RAM + 0xD48), 1)
+                icon, text = (emu.peek(harness.u32(emu, emu.call(GET_CHILD, pill, i) + 0x2C), 5).split(b"\0")[0].decode()
+                              for i in (0, 1))
+                save_png(OUT / f"battery-{percent}-{charging}.png", *harness.round_panel(*emu.frame()))
+                self.assertEqual((text, ord(icon) - 0xE100), (f"{percent}%", glyph), (percent, charging))
+                harness.swipe(emu, 233, 430, 233, 40, steps=4, pause=1.5)
+            self.assertNotIn("FATAL", emu.uart().upper())
+
     def test_scroll_bar(self):
         """figOS's scroll bar in a stock list: at 3 o'clock, its thumb from end to end, away a second after."""
         OUT.mkdir(parents=True, exist_ok=True)
@@ -180,7 +210,7 @@ class EmberTest(unittest.TestCase):
             self.assertEqual(uart.count("*** Booting Zephyr"), 1, "guest rebooted")
 
     def test_accent(self):
-        """The Accent app's setting, or the face's color, in figOS's soft tones all over the stock UI."""
+        """The Accent app's setting, or the face's color, in figOS's soft tones, all over the stock UI."""
         OUT.mkdir(parents=True, exist_ok=True)
         nor = firmware.stage_nor(harness.stock_nor(), (paths.ROOT / "target/ember/app-wp2.bin").read_bytes())
         with harness.Emu("ember-accent", nor=nor) as emu:
@@ -193,9 +223,10 @@ class EmberTest(unittest.TestCase):
             mkdir = harness.u32(emu, harness.u32(emu, mount + 0x1C) + 0x3C)
             self.assertEqual(emu.call(mkdir, mount, name, thread=b"ui_s"), 0)
 
-            def choose(choice, reset=False):
+            def choose(choice, reset=False, custom=None):
                 harness.write_file(emu, b"/NAND:/wp2apps/accent.cfg", 0,
-                                   b"WPAC" + bytes([2, choice, 255 - choice, 0]) + struct.pack("<H", 0), create=True)
+                                   b"WPAC" + bytes([2, choice, 255 - choice, custom is not None]) + struct.pack("<H", custom or 0),
+                                   create=True)
                 if reset:
                     emu.gdb("monitor system_reset")
                     harness.wait_boot(emu, 1)
@@ -220,6 +251,9 @@ class EmberTest(unittest.TestCase):
             choose(5)
             for view in (FIND_PHONE_VIEW, START_TIME_VIEW, SOUND_VIEW):
                 check("teal", view, lambda r, g, b: g > r + 25 and b > r + 25)
+            # the user's own color as it is: the soft green has twice this red and blue
+            choose(0x80, custom=0x07E0)
+            check("custom-green", FIND_PHONE_VIEW, lambda r, g, b: g > 60 and g > 2 * r and g > 2 * b)
             choose(3, reset=True)
             for view in (FIND_PHONE_VIEW, START_TIME_VIEW):
                 check("amber", view, lambda r, g, b: r > b + 40 and g > b + 25)
@@ -233,12 +267,17 @@ class EmberTest(unittest.TestCase):
                 w, _, px = harness.round_panel(*emu.frame())
                 return w, list(zip(px[::3], px[1::3], px[2::3]))
 
+            choose(3)
+            emu.send("c 1", "c 0", pause=1.5)
             emu.send("t 1 233 233", pause=1.5)
             emu.send("t 0 233 233", pause=1.5)
             emu.send("t 1 233 420", "t 0 233 420", pause=2)
             self.assertEqual(harness.focused(emu), EDIT_VIEW)
+            choice = harness.STUB_RAM + 0xD4D  # StubRam.accent_choice
+            self.assertEqual(emu.peek(choice, 1)[0], 3)  # not by opening the editor
             for _ in range(10):  # to the first dot
                 harness.swipe(emu, 233, 130, 233, 330, steps=3, pause=0.5)
+            self.assertEqual(emu.peek(choice, 1)[0], 0)  # the last choice wins: the face's color
             dots = {}
             for index in range(1, 11):
                 self.assertEqual(emu.peek(FACES + 0xC + 16 * active + 7, 1)[0], index)
@@ -248,6 +287,10 @@ class EmberTest(unittest.TestCase):
             self.assertEqual(len(set(dots.values())), 10, dots)
             for _ in range(2):
                 emu.send("c 1", "c 0", pause=1.5)
+            emu.call(harness.OPEN_VIEW, LOADER_VIEW, 0)  # reads the file again
+            emu.sleep(1.5)
+            self.assertEqual(emu.peek(choice, 1)[0], 0)
+            emu.send("c 1", "c 0", pause=1.5)
             for index, dot in dots.items():
                 emu.poke(FACES + 0xC + 16 * active + 7, bytes([index]))
                 emu.call(harness.OPEN_VIEW, FIND_PHONE_VIEW, 0)

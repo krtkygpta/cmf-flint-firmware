@@ -36,6 +36,15 @@ pub fn read_file(path: &[u8], out: &mut [u8]) -> usize {
     n
 }
 
+/// Creates the file or writes over its start.
+pub fn write_file(path: &[u8], data: &[u8]) {
+    let mut f: port::File = [0; 0x2C];
+    if port::open(&M, &mut f, path, port::WRITE | port::CREATE) >= 0 {
+        port::write(&M, &mut f, data);
+        port::close(&M, &mut f);
+    }
+}
+
 // quick settings
 pub const OPEN_VIEW: u32 = M.view_open;
 pub const VIEW_LAYOUT: u32 = M.view_layout;
@@ -214,6 +223,7 @@ pub const VIEW_FLAGS: u32 = 0x14;
 pub const VIEW_ID: u32 = 0xC;
 
 // the accent
+pub const SHOW_FACE_COLOR: usize = 0x101C_F0ED; // the face editor's (view, dots, index)
 pub const STYLE_SET_PROP: usize = 0x1014_8E05; // lv_style_set_prop_internal(style, prop, value)
 pub const CHART_ADD_SERIES: usize = 0x1014_4749; // lv_chart_add_series(chart, color, axis)
 pub const CACHE_CLEAN: usize = 0x101D_C6DD; // (address, size)
@@ -227,9 +237,28 @@ pub const PICTURES: usize = 0x3805_CC94;
 pub const ON: [u32; 2] = [626, 995];
 /// the icons of the activity rings (views 0x78, 0x79; card 0x112: icons, dots), the same way: calories, exercise, stand
 pub const RING_ICONS: [u32; 9] = [818, 819, 820, 836, 837, 838, 839, 840, 841];
-/// the icons of the app list and Settings stay the stock's here (one byte a pixel, and 160 px ones in the Grid)
-pub const APPS: usize = 0;
+/// the icons of the app list (30, mostly one byte a pixel: indexed pictures, resource type 0x2B) and of the
+/// Grid (30 more, the same apps at 160 px), by their place in bt_watch.res from 1 (docs/recon.md "Watch 3 Pro:
+/// Settings" for the row order; the glyphs match row for row, list against Grid, PIC851 = PIC881 and so on)
+pub const APPS: usize = 30;
+pub const GRID: usize = 30;
 pub const GLYPH: u16 = 0xF79E;
-pub const ICONS: [u32; 0] = [];
+pub const ICONS: [u32; 60] = {
+    let mut icons = [0u32; 60];
+    let mut i = 0;
+    while i < 60 {
+        icons[i] = 851 + i as u32;
+        i += 1;
+    }
+    icons
+};
+/// the baked icon (fw/icons, 0..15) of each app-list row, -1 where ours has none (the stock's stays):
+/// Exercise, AI Coach, Exercise Records, Heart Rate, Blood Oxygen, Active Score, Activity, Sleep, Stress,
+/// Cycles, News, ChatGPT, Recorder, World clock, Reminder, Phone Call, Music, Camera Remote, Weather,
+/// Breathing, Voice Assistant, Stopwatch, Timers, Alarms, Calculator, Calendar, Flashlight, Find My Phone,
+/// Settings, User guide
+pub const APP_ICON: [i16; APPS] = [
+    0, -1, 1, 2, 3, 4, 5, 6, 7, -1, -1, -1, -1, -1, -1, 8, 9, -1, -1, -1, -1, 10, 11, 12, -1, -1, -1, 13, 14, -1,
+];
 pub const FACE_COLORS: usize = 7;
 pub const SOFT_FACES: [u16; FACE_COLORS] = accent::FACE_SOFT_WP3;

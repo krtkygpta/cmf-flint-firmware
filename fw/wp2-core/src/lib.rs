@@ -3,6 +3,7 @@
 pub mod aes;
 pub mod accent;
 pub mod alarm;
+pub mod bundled;
 pub mod cards;
 pub mod chan;
 pub mod dashes;
@@ -39,6 +40,7 @@ pub mod stock;
 pub mod storage;
 pub mod swipe;
 pub mod underlay;
+pub mod vibration;
 pub mod view_swipe;
 pub mod wfguard;
 pub mod wfproc;
