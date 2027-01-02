@@ -21,10 +21,23 @@ pub const LAUNCH_SHELL: u8 = 0x3F;
 pub const LAUNCH_PICK: u8 = 0x3E;
 // StubRam.launch: the "Hidden apps" row in the stock Settings (stub 43): the loader lists the hidden apps
 pub const LAUNCH_HIDDEN: u8 = 0x3D;
+// StubRam.launch: "Custom" in the stock's Haptic (stub 54): the loader shows its screen
+pub const LAUNCH_VIBRATION: u8 = 0x3C;
+// StubRam.launch: a tap on the Watch 3 Pro's "Icon type" Settings row (stub 62): the loader cycles the type
+// and pops back (there, unlike on the Watch Pro 2, the picker is the row itself, no screen of its own). Past
+// every slot + 1 (max 25), below the Watch 3 Pro's stock-row codes (LAUNCH_STOCK_WP3 from 0x1E); unused on WP2.
+pub const ICON_TYPE_TAP: u8 = 0x1D;
+const _: () = assert!(ICON_TYPE_TAP > SLOTS_MAX + 1 && ICON_TYPE_TAP < LAUNCH_STOCK_WP3);
 // StubRam.launch (stub 43): LAUNCH_STOCK + i stands for stock app i (0..24) where an app has its slot + 1; only with
 // LAUNCH_BACK | LAUNCH_SHEET, a long press on its row. Past every slot + 1, before the codes above
 pub const LAUNCH_STOCK: u8 = 0x20;
-const _: () = assert!(LAUNCH_STOCK > SLOTS_MAX && LAUNCH_STOCK + crate::hidden::ROWS <= LAUNCH_HIDDEN);
+const _: () = assert!(LAUNCH_STOCK > SLOTS_MAX && LAUNCH_STOCK + crate::hidden::ROWS <= LAUNCH_VIBRATION);
+// The Watch 3 Pro's 30 stock rows (stub 61): LAUNCH_STOCK_WP3 + i for stock app i (0..30), only with
+// LAUNCH_BACK | LAUNCH_SHEET. 0x20 + 30 = 0x3E would hit LAUNCH_PICK (0x3E, unused on this model), so the
+// Watch 3 Pro's stock base is 0x1E: 0x1E + 30 = 0x3C = LAUNCH_VIBRATION, which this model never sets (its
+// row 29's code is 0x3B). Past every slot + 1 (max 25).
+pub const LAUNCH_STOCK_WP3: u8 = 0x1E;
+const _: () = assert!(LAUNCH_STOCK_WP3 > SLOTS_MAX && LAUNCH_STOCK_WP3 + 30 <= LAUNCH_VIBRATION);
 pub const LOADER_ABI_MINOR: u16 = 3;
 // the stub's own release, bumped with every stub change that goes out by OTA. A host reads it with INFO for
 // STUB_SLOT (docs/abi-1.4.md, "Stub version"): the watch reports 1.0.0.73 whatever app.bin it runs, so this is the
@@ -121,7 +134,35 @@ pub const LOADER_ABI_MINOR: u16 = 3;
 // 56 = Ember on the Watch Pro 2: that screen's digits are Google Sans Flex (g104 rebaked), its arc fills
 //      the panel (466), a tap closes the box and opens the clock face (home), and the fade-in parks the
 //      layer transparent before its first draw so it really fades in (charge.rs)
-pub const STUB_VERSION: u32 = 56;
+//      (in this fork the numbers above are Flint's charging screen's own history, kept from its stub 56;
+//      from stub 57 on the history is the shared one again)
+// 53 = Ember, both watches: the battery icon of the quick settings follows the charge (shade.rs); no new hook
+// 54 = Watch Pro 2: "Custom" in the stock's Haptic (vibration.rs, StubRam.vibration, header version 26). Ember on
+//      it: the charging screen by @krtkygpta (charge.rs). Ember, both watches: a color picked in the face editor puts
+//      the accent back to the face's (accent.rs; header version 0x12 on the Watch 3 Pro)
+// 55 = Cinder, Ember: the slides and zooms run on springs, a slide goes on at the finger's speed (wp2_core::fx); no new
+//      hook
+// 56 = Ember, both watches: a color chosen in the Accent app is drawn as it is, only the face's is soft (accent.rs); no
+//      new hook
+// 57 = Cinder, Ember: a screen under the finger is cut to its circle band by band, right before the panel reads it (fx.rs
+//      wp2_de), and follows evenly; the stock's sheets and pages go on from the finger's speed on a spring (swipe.rs, header
+//      version 27)
+// 58 = every firmware brings its App Loader: FMC on both watches and Ember on the Watch 3 Pro have it at the end of
+//      app.bin and put it over an older one at boot (bundled.rs); no new hook. A host reads "the firmware has its own
+//      loader" from this number on
+// 59 = Watch Pro 2: an app, the stock Heart Rate and every sport measure the heart rate in a sport's mode of the stock's
+//      algorithm, not in the one for rest (heart.rs, header version 28)
+// 60 = Ember on the Watch Pro 2: the app list and Grid icons picked in Settings > Icon type (fw/icons/mine
+//      after Hugeicons, fw/icons/apps after figOS's, or the stock's; StubRam.icon_type), read with the accent
+//      in accent.rs `load`; no file = figOS's, as before. No new hook
+// 61 = Ember on the Watch 3 Pro: Exercise, AI Coach and Exercise Records are back (their .ajs videos stay out of
+//      res_e, as on the Watch Pro 2), and hidden apps come to its list (hidden.rs with 30 rows, Settings at 28;
+//      settings.rs wp3_settings_layout, header version 0x13)
+// 62 = Ember on the Watch 3 Pro: Settings > Icon type (Accent/FMC/Stock, as on the Watch Pro 2 since stub 60):
+//      its app-list icons are mostly indexed pictures and its Grid icons decode at 160 px, both painted in the
+//      picture hook (accent.rs); a tap on the row cycles the type in the loader (ICON_TYPE_TAP). No new hook.
+//      The stub grew by the baked icon sets, so WP3_STUB_MAX is 0x38000 now (src/wp2apps/firmware.py)
+pub const STUB_VERSION: u32 = 62;
 pub const STUB_HIDE_APPS: u32 = 48;
 
 /// This stub has StubRam::volume (in 38 the byte is not cleared).
@@ -146,6 +187,8 @@ pub const WASM_SLOT: u8 = 0xFB;
 pub const VOLUME_SLOT: u8 = 0xFA;
 pub const STUB_RAM: u32 = 0x3871_EEC0;
 pub const STUB_RAM_SIZE: u32 = 0x1000;
+/// StubRam.magic, "S2PW"
+pub const STUB_MAGIC: u32 = 0x5750_3253;
 /// The Watch Pro 2's last words of it, past StubRam (up to 0xE00) and msg.rs's buffer: the subscription to the battery's
 /// power state, the stack's struct _bt_gatt_ccc (bat.rs; zeroed at boot)
 pub const BAS_CCC_SIZE: u32 = 0x38;
@@ -228,6 +271,26 @@ pub const ACTIVITY_ACCENT: u32 = 2;
 pub const ACTIVITY_SETTINGS: u32 = ACTIVITY_ARCS | ACTIVITY_ACCENT;
 pub const ACTIVITY_PATH: &[u8] = b"/NAND:/wp2apps/rings.cfg\0";
 
+// stub 60: Ember's app-list icons, one byte in StubRam.icon_type and in this file, no file = ICONS_FMC: figOS's Material
+// glyphs on dark discs (fw/icons/apps, before stub 60 the only set); ICONS_ACCENT = the Hugeicons glyphs tinted by the
+// system accent, its dull dark disc and its saturated light stroke (fw/icons/mine, accent.rs `paint_accent`);
+// ICONS_STOCK = the stock's own pictures (the accent repaint still recolors them like any other picture).
+// Written by Settings > Icon type (fw/wp2-stub/src/icon_menu.rs), read with the accent (accent.rs `load`). The
+// Settings rows' glyphs and our own rows' icons change only with ICONS_STOCK, as with the stock's restored
+pub const ICONS_FMC: u8 = 0;
+pub const ICONS_ACCENT: u8 = 1;
+pub const ICONS_STOCK: u8 = 2;
+pub const ICONS_PATH: &[u8] = b"/NAND:/wp2apps/icons.cfg\0";
+
+/// The name Settings shows for an icon type; anything past ICONS_STOCK reads as the default (ICONS_FMC).
+pub fn icon_type_name(t: u8) -> &'static [u8] {
+    match t {
+        ICONS_ACCENT => b"Accent\0",
+        ICONS_STOCK => b"Stock\0",
+        _ => b"FMC\0",
+    }
+}
+
 // The one character that names a slot's files: 0..9, A..F for 0..15 (as before stub 26), G..K, N..P for 16..23 (L is
 // the loader, M the old emoji pack); `_` for anything else, which no stub installs (`proto::parse`).
 pub const SLOT_NAMES: &[u8; SLOTS_MAX as usize] = b"0123456789ABCDEFGHIJKNOP";
@@ -302,7 +365,7 @@ pub struct StubRam {
     pub trace_head: u32,
     pub trace: [u32; 32],
     pub scratch: [u8; 0x200],
-    pub reply: [u8; 0x220],
+    pub reply: [u8; 0x21C], // 4 bytes less than Ember's: vibration.charge in this fork (see Vibration)
     pub loader_block: u32,
     pub loader_size: u32,
     pub app_block: u32,
@@ -368,20 +431,26 @@ pub struct StubRam {
     pub open_state: u8,
     pub open_ready: u8,
     pub open_new: u16,
-    // since stub 51, in the unused open_under's place (fx replaced open.rs, stub 44): Ember's charging screen
-    // (fw/wp2-stub/src/charge.rs), its ResFbHeap State while the charge box is up, 0 = none; the rest is pad
-    pub charge: u32,
-    pub charge_pad: u32,
+    // since stub 54, in open_under's place (stub 19): "Custom" of Haptic, read at boot (fw/wp2-stub/src/vibration.rs),
+    // written by the loader's screen. Its spare bytes hold Flint's charging screen state pointer in this fork
+    // (fw/wp2-stub/src/charge.rs; `vibration.charge`, 0 = none): at Flint's stub 51 it sat in open_under's
+    // place with a pad word after it, 8 bytes in all, so nothing after this field moved
+    pub vibration: crate::vibration::Vibration,
     pub opens: u32,
-    // e2e: the slide's length in ms instead of open.rs SLIDE_MS (0), to catch frames in the middle of it
+    // e2e: how long a slide may take, ms, instead of fx.rs MAX_MS (0), to catch frames in the middle of it
     pub open_ms: u16,
     // 1 while the screen sleeps into the always-on display figOS (its stub's AOD hook) or the face app (stub 27, the
     // face presenter at SUSPEND, view.rs wp2_aod) draws; the late-resume hook wfproc.rs wp2_wake clears it
     pub aod: u8,
     // stub 25: millis() | 1 of the last crown press the launcher got, 0 = none (fw/wp2-stub/src/key.rs)
     pub press_at: u32,
-    // stub 25: the Settings row's subtitle, the picked app's name or "Off" (fw/wp2-stub/src/settings.rs)
-    pub pick_name: [u8; 25],
+    // stub 25: the Settings row's subtitle, the picked app's name or "Off" (fw/wp2-stub/src/settings.rs). It had 25 bytes
+    // before stub 60, which took the last 5 for the two fields below: what comes after them must not move, the loader
+    // and the stub may be of different builds
+    pub pick_name: [u8; 20],
+    // stub 60 (fw/wp2-stub/src/icon_menu.rs): the Icon type screen's LVGL root while it is laid out; Ember's icons (ICONS_*)
+    pub icon_menu: u32,
+    pub icon_type: u8,
     // stub 27: the app that is the watch face while the clock view (16) lives, from FACE_PATH at its PRELOAD; NO_FACE
     // = the stock face. The loader takes the slot from here when it runs in view 16 (cards.rs face_slot)
     pub face_app: u8,
@@ -494,29 +563,31 @@ mod tests {
     #[test]
     fn stub_ram_offsets() {
         assert_eq!(offset_of!(StubRam, trace_head), 0x44);
-        assert_eq!(offset_of!(StubRam, loader_block), 0x4E8);
-        assert_eq!(offset_of!(StubRam, app_block), 0x4F0);
-        assert_eq!(offset_of!(StubRam, alloc_limit), 0x4F8);
-        assert_eq!(offset_of!(StubRam, loader_entry), 0x4FC);
-        assert_eq!(offset_of!(StubRam, load_file), 0x500);
-        assert_eq!(offset_of!(StubRam, load_scratch), 0x52C);
+        assert_eq!(offset_of!(StubRam, loader_block), 0x4E4); // 4 less than Ember's: this fork's reply (vibration.charge)
+        assert_eq!(offset_of!(StubRam, app_block), 0x4EC);
+        assert_eq!(offset_of!(StubRam, alloc_limit), 0x4F4);
+        assert_eq!(offset_of!(StubRam, loader_entry), 0x4F8);
+        assert_eq!(offset_of!(StubRam, load_file), 0x4FC);
+        assert_eq!(offset_of!(StubRam, load_scratch), 0x528);
         assert_eq!(offset_of!(StubRam, api), 9);
         assert_eq!(offset_of!(StubRam, launch), 0xB);
-        assert_eq!(offset_of!(StubRam, host_key), 0x72C);
+        assert_eq!(offset_of!(StubRam, host_key), 0x728);
         // stub 6, read by tests/test_page_install_e2e.py
-        assert_eq!(offset_of!(StubRam, loader_view), 0xB62);
-        assert_eq!(offset_of!(StubRam, loader_focus), 0xB64);
-        assert_eq!(offset_of!(StubRam, reload), 0xB65);
+        assert_eq!(offset_of!(StubRam, loader_view), 0xB5E);
+        assert_eq!(offset_of!(StubRam, loader_focus), 0xB60);
+        assert_eq!(offset_of!(StubRam, reload), 0xB61);
         // stub 13, read by tests/test_wakeclip_e2e.py
-        assert_eq!(offset_of!(StubRam, wakes), 0xBF0);
+        assert_eq!(offset_of!(StubRam, wakes), 0xBEC);
         // stub 17, read by tests/test_cinder_swipe_e2e.py
-        assert_eq!(offset_of!(StubRam, swipe_state), 0xBFA);
-        assert_eq!(offset_of!(StubRam, swipe_backs), 0xC00);
+        assert_eq!(offset_of!(StubRam, swipe_state), 0xBF6);
+        assert_eq!(offset_of!(StubRam, swipe_backs), 0xBFC);
         // stub 18, read by tests/test_cinder_swipe_e2e.py
-        assert_eq!(offset_of!(StubRam, swipe_under), 0xC04);
+        assert_eq!(offset_of!(StubRam, swipe_under), 0xC00);
         // stub 19, read by tests/test_cinder_open_e2e.py; open_ready is written by the loader
-        assert_eq!(offset_of!(StubRam, open_state), 0xC14);
-        assert_eq!(offset_of!(StubRam, open_ready), 0xC15);
+        assert_eq!(offset_of!(StubRam, open_state), 0xC10);
+        assert_eq!(offset_of!(StubRam, open_ready), 0xC11);
+        // stub 54, read by tests/test_vibration_e2e.py (4 less than Ember's in this fork: reply above)
+        assert_eq!(offset_of!(StubRam, vibration), 0xC14);
         assert_eq!(offset_of!(StubRam, opens), 0xC20);
         assert_eq!(offset_of!(StubRam, open_ms), 0xC24);
         // stub 28, read by tests/test_alarm_e2e.py
@@ -535,6 +606,13 @@ mod tests {
         assert_eq!(offset_of!(crate::fx::Fx, phase), 0x2A);
         // stub 46, read by tests/test_ongoing_e2e.py; the loader reads `ongoing`
         assert_eq!((offset_of!(StubRam, ongoing), offset_of!(StubRam, ongoing_state)), (0xDEC, 0xDF0));
+        // stub 60 took the end of pick_name; the loader reads face_app, and all after it, where stub 59 had them
+        assert_eq!((offset_of!(StubRam, icon_menu), offset_of!(StubRam, icon_type)), (0xC40, 0xC44));
+        assert_eq!(offset_of!(StubRam, face_app), 0xC45);
+        assert_eq!(icon_type_name(ICONS_ACCENT), b"Accent\0");
+        assert_eq!(icon_type_name(ICONS_FMC), b"FMC\0");
+        assert_eq!(icon_type_name(ICONS_STOCK), b"Stock\0");
+        assert_eq!(icon_type_name(9), b"FMC\0");
         assert!(size_of::<StubRam>() <= 0xE00);
     }
 

@@ -31,6 +31,15 @@ pub fn read_file(path: &[u8], out: &mut [u8]) -> usize {
     n
 }
 
+/// Creates the file or writes over its start.
+pub fn write_file(path: &[u8], data: &[u8]) {
+    let mut f: fs::File = [0; 0x2C];
+    if fs::open(&mut f, path, fs::WRITE | fs::CREATE) >= 0 {
+        fs::write(&mut f, data);
+        fs::close(&mut f);
+    }
+}
+
 // quick settings
 pub const OPEN_VIEW: usize = 0x1018_98BD;
 pub const ASK_ECO: u32 = 10; // 0x1006E790
@@ -151,6 +160,7 @@ pub const VIEW_ID: u32 = 0x10;
 pub const STYLE_SET_PROP: usize = 0x1013_B0A5; // lv_style_set_prop_internal(style, prop, value)
 pub const CHART_ADD_SERIES: usize = 0x1013_6129; // lv_chart_add_series(chart, color, axis)
 pub const CACHE_CLEAN: usize = 0x101B_EE01; // (address, size)
+pub const SHOW_FACE_COLOR: usize = 0x101B_3BC5; // the face editor's (view, dots, index)
 /// WfmPara, the face list (wp2_core::wfguard WP2)
 pub const FACES: usize = 0x3801_AE50;
 /// the decoded pictures, newest first: words 1 its place in the file, 6 bytes a pixel, 8 the pixels, 15 the next one
@@ -163,6 +173,10 @@ pub const ON: [u32; 5] = [610, 1564, 336, 593, 612];
 pub const RING_ICONS: [u32; 3] = [537, 538, 539];
 /// the icons of the app list and the Grid, then of Settings, the same way, in the order of fw/icons
 pub const APPS: usize = 15;
+/// Grid-only icon places after the list's (the Watch 3 Pro decodes its Grid icons from their own 160 px
+/// pictures; here the Grid decodes the list's, so none). The baked icon of app `i` is `APP_ICON[i]`.
+pub const GRID: usize = 0;
+pub const APP_ICON: [i16; APPS] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14];
 pub const GLYPH: u16 = 0xF79E; // the white of the stock's icons
 pub const ICONS: [u32; 28] = [
     544, 545, 546, 547, 568, 548, 549, 550, 551, 552, 557, 558, 559, 563, 564,

@@ -4,7 +4,7 @@ import re
 import struct
 import zlib
 
-from . import aboutlabel
+from . import aboutlabel, package
 
 STOCK_SHA256_PREFIX = "30e7978c39d8fb79"
 STUB_OFFSET = 0x25A080
@@ -39,6 +39,9 @@ CARDS_READ_CALL, STOCK_PROP_READ = 0x1009B7F8, 0x100E096C
 # back swipe")
 STUB_HEADER_V8 = struct.Struct("<4sIIIIIII5I5IIIIIII")
 GESTURE_LITERAL, STOCK_GESTURE = 0x10189144, 0x101FD85C
+# header version 27: the table has a fourth word, the path of the animation the stock's scroll_end starts (its literal
+# there, the only reference to the sine)
+GESTURE_PATH = (0x10189008, 0x101D7C89)
 # header version 9 adds the open animation (fw/wp2-stub/src/open.rs): the view stack push's `bl` of the jump
 # (docs/recon.md "Open animation")
 STUB_HEADER_V9 = struct.Struct("<4sIIIIIII5I5IIIIIIII")
@@ -126,8 +129,12 @@ BAT_CHECK_CALL, STOCK_BAT_GET = 0x1014A4FE, 0x101CE70E
 STUB_HEADER_V24 = struct.Struct("<4sIIIIIII5I5IIIIIIIIIIIIIIIII3II5I2I9I2II")
 # header version 25 adds the proc of the Activity view and the create of the grey activity widgets (activity.rs)
 STUB_HEADER_V25 = struct.Struct(STUB_HEADER_V24.format + "2I")
-# header version 26 adds Ember's charging screen flag (charge.rs)
-STUB_HEADER_V26 = struct.Struct(STUB_HEADER_V25.format + "I")
+# header version 26 adds the hook of MOTOR_CALL and "Custom" in Haptic: its rows (data) and three hooks (vibration.rs),
+# the proc of the charger's box (charge.rs) and the step to another color in the face editor (accent.rs)
+STUB_HEADER_V26 = struct.Struct(STUB_HEADER_V25.format + "7I")
+# header version 28 adds the call of the heart rate's driver (heart.rs, docs/recon-health.md "Heart rate")
+STUB_HEADER_V28 = struct.Struct(STUB_HEADER_V26.format + "I")
+HEART_CALL, STOCK_HEART = 0x101050E4, 0x10104B8C
 MUSIC_VIEW, MUSIC_PRESENTER = 0x90, 0x10073F59
 ACTIVITY_VIEW, ACTIVITY_PRESENTER = 0x79, 0x10081DF5
 MUSIC_WGT, STOCK_MUSIC_WGT = 0x5C, 0x101F0758
@@ -211,8 +218,11 @@ WP3_STOCK_SHA256_PREFIX = "815a21fc80aa3941"
 WP3_STUB_OFFSET = 0x2BD280
 # stub, the copied view table and the copied widget registry (firmwares/fmc/wp3-stub/link.ld). The 3 Pro's fw0_sys
 # partition is 0x34B000 bytes as on the Watch Pro 2 (cmf.arnv.dev's NOR table: 0x24000..0x36F000, then a reserved
-# 0x64000), so 0x8DD80 bytes follow the stock app.bin; check_acth checks the whole image against NOR_APP_SIZE
-WP3_STUB_MAX = 0x20000
+# 0x64000), so 0x8DD80 bytes follow the stock app.bin; check_acth checks the whole image against NOR_APP_SIZE.
+# 0x38000 (232 KiB) since stub 62: Ember's Watch 3 Pro stub carries the baked icon sets (fw/icons, tables.rs in
+# fw/wp2-stub/src/icons) for Settings > Icon type, which the 128 KiB left no room for; the bundled loader still
+# fits well under the partition's tail.
+WP3_STUB_MAX = 0x38000
 WP3_STUB_HEADER = struct.Struct("<4sI5I")
 # header version 2 (firmwares/fmc/wp3-stub): the guard's hooks, the app list's List and Grid update handlers, the view proc
 # and the view name of the stub's view WP3_VIEW_ID
@@ -228,8 +238,16 @@ WP3_STUB_HEADER_V4 = struct.Struct("<4sI12I")
 WP3_STUB_HEADER_EMBER = struct.Struct("<4sI21I")
 # version 0x11 adds the proc of the music view and of the music card
 WP3_STUB_HEADER_EMBER_11 = struct.Struct("<4sI22I")
+# version 0x12 adds the step to another color in the face editor
+WP3_STUB_HEADER_EMBER_12 = struct.Struct("<4sI23I")
+# version 0x13 adds setlist_view's layout with the "Hidden apps" row (stub 61)
+WP3_STUB_HEADER_EMBER_13 = struct.Struct("<4sI24I")
 WP3_HEADERS = {1: WP3_STUB_HEADER, 2: WP3_STUB_HEADER_V2, 3: WP3_STUB_HEADER_V3, 4: WP3_STUB_HEADER_V4,
-               0x10: WP3_STUB_HEADER_EMBER, 0x11: WP3_STUB_HEADER_EMBER_11}
+               0x10: WP3_STUB_HEADER_EMBER, 0x11: WP3_STUB_HEADER_EMBER_11, 0x12: WP3_STUB_HEADER_EMBER_12,
+               0x13: WP3_STUB_HEADER_EMBER_13}
+WP3_FACE_COLOR = (0x101CF1E0, 0x101CF0EC)  # as FACE_COLOR_CALL
+# setlist_view (0x44)'s presenter descriptor (0x1021E25C): its layout at +0xC (model.rs settings_desc/layout)
+WP3_SETTINGS_DESC, WP3_SETTINGS_LAYOUT_STOCK = 0x1021E25C, 0x100A67E5
 # Ember's sites (docs/recon.md "Watch 3 Pro: Ember"), as CTRL_*, POST_CALL, SCROLL_BAR and ACCENT_* on the Watch Pro 2
 WP3_CTRL_VIEW, WP3_CTRL_PRESENTER = 1, 0x1005A471
 WP3_MUSIC_PRESENTERS = {MUSIC_VIEW: 0x10060A81, 0x10A: 0x10060A9D}  # the screen, the card next to the face
@@ -239,9 +257,22 @@ WP3_SLOT_FRAME = (0x100D60B0, 0x101C675C)
 WP3_POST_CALLS, WP3_STOCK_POST = (0x101A299A, 0x101A37A8, 0x101A389E), 0x1010689C
 WP3_GESTURE_SCROLL = (0x10232E90, 0x101F93F7)
 WP3_SCROLL_BAR = ((0x10220098, 0x100D1721), (0x100D1864, 0x101D1EBB), (0x100D1868, 0x101D1FD9), (0x100D17E8, 0x101D1E17))
-WP3_ACCENT_OBJ = tuple((at, 0x101E609C) for at in (0x101E64C0, 0x101E64EA, 0x101E6514, 0x101E6548, 0x101E6586,
-                                                   0x101E65BA, 0x101E6616, 0x101E664A))
-WP3_ACCENT_STYLE = ((0x101EBC90, 0x10148E04),)
+# every b.w tail call of the lv_obj_set_style_* wrappers to lv_obj_set_local_style_prop (0x101E609C), and of
+# the lv_style_set_* wrappers to lv_style_set_prop_internal (0x10148E04): the hooks swap only the stock accent
+# literal, so a wrapper whose property never carries it passes its value through untouched (stub 62: this is
+# what made the pairing popup follow the accent on the Watch 3 Pro, as it does on the Watch Pro 2)
+WP3_ACCENT_OBJ = tuple((at, 0x101E609C) for at in (
+    0x101418A4, 0x101418D4, 0x101418E4, 0x101418F4,
+    0x101E6428, 0x101E6432, 0x101E643C, 0x101E6446, 0x101E6450, 0x101E645A, 0x101E6464, 0x101E646E,
+    0x101E6478, 0x101E6482, 0x101E648C, 0x101E6496, 0x101E64A0, 0x101E64C0, 0x101E64CA, 0x101E64EA,
+    0x101E64F4, 0x101E6514, 0x101E651E, 0x101E6528, 0x101E6548, 0x101E6552, 0x101E655C, 0x101E6566,
+    0x101E6586, 0x101E6590, 0x101E659A, 0x101E65BA, 0x101E65C4, 0x101E65CE, 0x101E65D8, 0x101E65E2,
+    0x101E65EC, 0x101E65F6, 0x101E6616, 0x101E6620, 0x101E662A, 0x101E664A, 0x101E6654, 0x101E665E,
+    0x101E6668, 0x101E6672, 0x101E667C, 0x101E6686, 0x101E6690, 0x101E669A, 0x101E66A4))
+WP3_ACCENT_STYLE = tuple((at, 0x10148E04) for at in (
+    0x101EBBD6, 0x101EBBDE, 0x101EBBE6, 0x101EBBEE, 0x101EBBF6, 0x101EBC08, 0x101EBC10, 0x101EBC22,
+    0x101EBC2A, 0x101EBC32, 0x101EBC3A, 0x101EBC4C, 0x101EBC54, 0x101EBC5C, 0x101EBC64, 0x101EBC76,
+    0x101EBC7E, 0x101EBC90, 0x101EBC98, 0x101EBCA0, 0x101EBCA8, 0x101EBCB0))
 WP3_ACCENT_SERIES = tuple((at, 0x10144748) for at in (0x1005D188, 0x10075DD0, 0x1009AF12))
 WP3_ACCENT_PICTURE = ((0x1019BE4E, 0x101DC6DC),)
 WP3_ACCENT_FACES = (0x100D2C84, 0x10235316)
@@ -320,22 +351,25 @@ STOCK_PREVIEW, STOCK_SET_LEVEL, STOCK_GET_LEVEL = 0x100BB730, 0x100BB6F4, 0x100B
 PREVIEW_CALLS = ((0x100BB8AE, "b.w"), (0x100BB938, "bl"))  # crown, value changed: preview(index)
 SET_LEVEL_CALLS = (0x100BBC00,)  # check button: level = index
 GET_LEVEL_CALLS = (0x100BB966, 0x100BBA3E)  # create: index = level, roller selected = level
+PICK_POP, STOCK_POP = 0x100BBC08, 0x101897FC  # ... and the check button's b.w that closes the view
 # cmp r0,#2; beq 1f; cmp r0,#3; bne 2f; movs r0,#2; b 2f; 1: movs r0,#3; 2:
 SWAP_2_3 = bytes.fromhex("022803d0032802d1022000e00320")
+CHARGE_PROC, STOCK_CHARGE_PROC = 0x10001464, 0x10068CA5  # of box 0x106, in the table of the boxes (0x100013E8)
+FACE_COLOR_CALL, STOCK_FACE_COLOR = 0x101B3CB8, 0x101B3BC4  # a swipe or the crown in the face editor's colors
 # setlist_view (0x44) row 7 shows the level's name as its subtitle: r3 = view + 0x1AC + level * 8, an array of the 3
 # scene texts {char *, u32}; level 3 read past it and showed nothing. The two adds become `bl` to a hook + nop.w
 SETLIST_SUBTITLE = 0x100B54B2  # add.w r3, r4, r3, lsl #3
 SETLIST_SUBTITLE_ADD = 0x100B54B8  # add.w r3, r3, #0x1ac
 STOCK_SUBTITLE = bytes.fromhex("04ebc303"), bytes.fromhex("03f5d673")
 NOP_W = bytes.fromhex("aff30080")
-# steps_row: the same roller as Off, 10%..100% (11 rows). Stored levels keep their stock meaning and gain the
-# ladder: 0 = Strong 255, 1 = Standard 250, 2 = Off, 3 = Weak 89 (255*350//1000), 4..12 = 10%..90% of 255
-# (rounded). Roller index <-> level is permuted at the setvib boundary so Off stays level 2 (phone sync):
-# index 0 (Off) <-> level 2, index 10 (100%) <-> level 0, indices 1..9 <-> levels 4..12; old settings map
-# Strong/Standard -> 100%, Weak -> 30% (index 3), Off -> Off. Preview patterns scale with strength: level 0
-# (100%) keeps pattern 2 (700 ms), levels 1..4 (Standard, Weak, 10%) get pattern 0 (300 ms), levels 5..12
-# (20%..90%) pattern 1 (500 ms). The layout fills the zero gap past MOTOR_HOOK (which is why steps cannot
-# combine with `motor`), ending before the ksdfs tail at GAP_END.
+# steps_row (Flint's vibration ladder, in this fork only): the same roller as Off, 10%..100% (11 rows). Stored
+# levels keep their stock meaning and gain the ladder: 0 = Strong 255, 1 = Standard 250, 2 = Off, 3 = Weak 89
+# (255*350//1000), 4..12 = 10%..90% of 255 (rounded). Roller index <-> level is permuted at the setvib boundary
+# so Off stays level 2 (phone sync): index 0 (Off) <-> level 2, index 10 (100%) <-> level 0, indices 1..9 <->
+# levels 4..12; old settings map Strong/Standard -> 100%, Weak -> 30% (index 3), Off -> Off. Preview patterns
+# scale with strength: level 0 (100%) keeps pattern 2 (700 ms), levels 1..4 (Standard, Weak, 10%) get pattern
+# 0 (300 ms), levels 5..12 (20%..90%) pattern 1 (500 ms). The layout fills the zero gap past MOTOR_HOOK (which
+# is why steps cannot combine with `motor`), ending before the ksdfs tail at GAP_END.
 STEPS_TABLE = 0x10259E60  # earlier in the gap than WEAK_TABLE: the literal labels below need the room
 STEPS_STRENGTHS = (255, 250, 0, 89, 26, 51, 77, 102, 128, 153, 179, 204, 230)
 STEPS_FORMAT = STEPS_TABLE + 4 * len(STEPS_STRENGTHS)
@@ -715,6 +749,23 @@ def steps_row(out: bytearray) -> int:
     return end
 
 
+def haptic_custom(out: bytearray, rows: int, get: int, preview: int, pick: int) -> None:
+    """"Custom" between "Weak" and Off, the stub's (vibration.rs), which then does what the hooks of weak_row did; without
+    "Weak" the roller stays the stock's."""
+    if out[ROLLER_FORMAT_LITERALS[0] - APP_VBASE:][:4] != struct.pack("<I", WEAK_FORMAT):
+        return
+    for lit in ROLLER_FORMAT_LITERALS:
+        put(out, lit, struct.pack("<I", WEAK_FORMAT), struct.pack("<I", rows))
+    put(out, CROWN_MAX, bytes.fromhex("0229"), bytes.fromhex("0329"))
+    calls = [(at, kind, preview) for at, kind in PREVIEW_CALLS] + [(at, "bl", get) for at in GET_LEVEL_CALLS]
+    for call, kind, hook in calls:
+        put(out, call, b"", (thumb_bl if kind == "bl" else thumb_b_w)(call, hook))
+    # the check button: r0 = the roller's row up to the jump that pops the view
+    for call in SET_LEVEL_CALLS:
+        put(out, call, b"", NOP_W)
+    put(out, PICK_POP, thumb_b_w(PICK_POP, STOCK_POP), thumb_b_w(PICK_POP, pick))
+
+
 def _subtitle_hook(out: bytearray, at: int) -> int:
     """cmp r3,#3; <stock adds>; it eq; adreq r3, text; bx lr; text = {"Weak", 0}. Returns the end."""
     code = b"\x03\x2b" + b"".join(STOCK_SUBTITLE) + b"\x08\xbf\x00\xa3\x70\x47"  # adr: Align(PC, 4) = at + 16
@@ -748,7 +799,7 @@ def patch(app: bytes, stub: bytes | None = None, *, motor: int | None = None, re
           weak: int | None = None, steps: bool = False, label: str | None = None, drop_views: tuple[str, ...] = (),
           keep_widgets: tuple[int, ...] | None = None, empty_res_e: bool = False, quiet_hog: bool = False,
           no_message_popup: bool = False, blob: tuple[int, bytes] | None = None, res_e_version: int | None = None, emoji: bytes | None = None, nand2: bool = False,
-          _verify: bool = True) -> bytes:
+          loader: bytes | None = None, _verify: bool = True) -> bytes:
     """motor: stock vibrations at this many permille of their strength; reserve: the loader's heap reservation;
     weak: a fourth vibration level at this many permille; steps: the Off, 10%..100% vibration ladder
     (steps_row; stored levels keep their stock meaning, so it cannot combine with weak or motor);
@@ -762,7 +813,8 @@ def patch(app: bytes, stub: bytes | None = None, *, motor: int | None = None, re
     them itself); blob: (address, bytes) put on NOR at that address after everything else, read in place (figOS's
     fonts); res_e_version: app.bin expects res_e at this version (res_e_version(), figOS's own res_e);
     emoji: a font (wp2apps.emoji.build) the stub serves in place of the stock one (add_emoji); nand2:
-    FatFs volume 3 is "NAND2", which the stub mounts as /NAND2: in res_e (NAND2_TABLES)."""
+    FatFs volume 3 is "NAND2", which the stub mounts as /NAND2: in res_e (NAND2_TABLES);
+    loader: the App Loader's package, which the stub installs at boot (add_loader)."""
     if _verify and not hashlib.sha256(app).hexdigest().startswith(STOCK_SHA256_PREFIX):
         raise ValueError("not the stock JX402 1.0.0.73 app.bin (sha256 mismatch)")
     if stub is not None and not reserve:
@@ -820,6 +872,10 @@ def patch(app: bytes, stub: bytes | None = None, *, motor: int | None = None, re
             raise ValueError(f"blob at {at:#x}..{at + len(data):#x} does not fit between the app's end "
                              f"{APP_VBASE + len(out):#x} and the partition's {APP_VBASE + NOR_APP_SIZE:#x}")
         out += bytes(at - APP_VBASE - len(out)) + data + bytes(-len(data) % 4)
+    if loader is not None:
+        if stub is None:
+            raise ValueError("a built-in App Loader needs the stub")
+        add_loader(out, loader, "wp2")
     # stock size stops before the appended ksdfs tail; appended code must be covered
     fix_acth(out, None if stub is not None or label else size)
     check_acth(out)
@@ -853,24 +909,27 @@ def add_stub(out: bytearray, stub: bytes, drop_views: tuple[str, ...] = ()) -> N
               13: STUB_HEADER_V13, 14: STUB_HEADER_V14,
               15: STUB_HEADER_V15, 16: STUB_HEADER_V16, 17: STUB_HEADER_V17, 18: STUB_HEADER_V18,
               19: STUB_HEADER_V19, 20: STUB_HEADER_V20, 21: STUB_HEADER_V21, 22: STUB_HEADER_V22,
-              23: STUB_HEADER_V23, 24: STUB_HEADER_V24, 25: STUB_HEADER_V25, 26: STUB_HEADER_V26}.get(version, STUB_HEADER)
+              23: STUB_HEADER_V23, 24: STUB_HEADER_V24, 25: STUB_HEADER_V25, 26: STUB_HEADER_V26, 27: STUB_HEADER_V26,
+              28: STUB_HEADER_V28}.get(version, STUB_HEADER)
     magic, version, boot, ble, view_proc, view_name, applist, widget, *rest = header.unpack_from(stub)
     guard = rest[:5]
     types, proc_list, image_cf, image_unpack, source, wake, grid, emoji, cards_read, gone, gesture, push, face, \
         refuse, refused, aod, key, settings, face_presenter, emoji_rom, \
         *ble_disconn, post, msg_copy_title, msg_copy_body, ancs_copy_title, ancs_req_attrs, ancs_ds_notify, \
         popup, buzz, shade, font_open, accent, scroll_bar, slot_frame, pop, de, \
-        boxes, heap, bas_attrs, bat_report, music, music_widget, activity, ring_widget, charge = (*rest[5:], *(0,) * 47)[:47]
+        boxes, heap, bas_attrs, bat_report, music, music_widget, activity, ring_widget, motor, \
+        haptic_rows, haptic_get, haptic_preview, haptic_pick, charge, face_color, heart = (*rest[5:], *(0,) * 54)[:54]
     if emoji_rom:
         raise ValueError("bad stub header: emoji_rom is set by add_emoji")
     base = APP_VBASE + STUB_OFFSET
     hooks = (ble, applist, proc_list, image_cf, image_unpack, source, wake, grid, emoji, cards_read, gone, push, face,
              refuse, aod, key, settings, face_presenter, *ble_disconn, post,
              msg_copy_title, msg_copy_body, ancs_copy_title, ancs_req_attrs, ancs_ds_notify, popup, buzz, shade, font_open,
-             slot_frame, pop, de, boxes, heap, bat_report, music, activity, ring_widget, charge)
+             slot_frame, pop, de, boxes, heap, bat_report, music, activity, ring_widget, motor,
+             haptic_get, haptic_preview, haptic_pick, charge, face_color, heart)
     code = (boot, view_proc) + tuple(p for p in hooks if p)
     code += tuple(guard)
-    if (magic != b"WP2S" or version not in range(1, 27) or not all(p & 1 for p in code)
+    if (magic != b"WP2S" or version not in range(1, 29) or not all(p & 1 for p in code)
             or not all(base <= p & ~1 < base + len(stub) for p in (*code, view_name))):
         raise ValueError("bad stub header")
     if accent:
@@ -887,10 +946,11 @@ def add_stub(out: bytearray, stub: bytes, drop_views: tuple[str, ...] = ()) -> N
         if not all(p & 1 and base <= p & ~1 < base + len(stub) for p in scroll_bar):
             raise ValueError("bad stub scroll bar table")
     if gesture:
-        if gesture % 4 or not base <= gesture <= base + len(stub) - 12:
+        words = 4 if version >= 27 else 3
+        if gesture % 4 or not base <= gesture <= base + len(stub) - 4 * words:
             raise ValueError("bad stub gesture table")
-        callbacks = struct.unpack_from("<3I", stub, gesture - base)
-        if not all(p & 1 and base <= p & ~1 < base + len(stub) for p in callbacks):
+        gestures = struct.unpack_from(f"<{words}I", stub, gesture - base)
+        if not all(p & 1 and base <= p & ~1 < base + len(stub) for p in gestures):
             raise ValueError("bad stub gesture table")
     if widget:
         if widget % 4 or not base <= widget <= base + len(stub) - WGT_ENTRY.size:
@@ -977,6 +1037,21 @@ def add_stub(out: bytearray, stub: bytes, drop_views: tuple[str, ...] = ()) -> N
     if ring_widget:
         for entry, create in RING_WGTS.items():
             put(out, entry + 0x10, struct.pack("<I", create), struct.pack("<I", ring_widget))
+    if motor:
+        # with `motor=` the scaling hook sits at the call and goes on to ours in place of the stock's
+        if out[MOTOR_CALL - APP_VBASE:][:4] == thumb_bl(MOTOR_CALL, STOCK_MOTOR):
+            put(out, MOTOR_CALL, thumb_bl(MOTOR_CALL, STOCK_MOTOR), thumb_bl(MOTOR_CALL, motor & ~1))
+        else:
+            tail = MOTOR_HOOK + MOTOR_HOOK_SIZE - 4
+            put(out, tail, thumb_b_w(tail, STOCK_MOTOR), thumb_b_w(tail, motor & ~1))
+    if haptic_rows:
+        haptic_custom(out, haptic_rows, haptic_get & ~1, haptic_preview & ~1, haptic_pick & ~1)
+    if charge:
+        put(out, CHARGE_PROC, struct.pack("<I", STOCK_CHARGE_PROC), struct.pack("<I", charge))
+    if face_color:
+        put(out, FACE_COLOR_CALL, thumb_bl(FACE_COLOR_CALL, STOCK_FACE_COLOR), thumb_bl(FACE_COLOR_CALL, face_color & ~1))
+    if heart:
+        put(out, HEART_CALL, thumb_bl(HEART_CALL, STOCK_HEART), thumb_bl(HEART_CALL, heart & ~1))
     if proc_list:
         put(out, PROC_LIST_CALL, thumb_bl(PROC_LIST_CALL, STOCK_IMAGE_LIST), thumb_bl(PROC_LIST_CALL, proc_list & ~1))
     for call, target, hook in (*((at, STOCK_IMAGE_CF, image_cf) for at in IMAGE_CF_CALLS),
@@ -989,6 +1064,8 @@ def add_stub(out: bytearray, stub: bytes, drop_views: tuple[str, ...] = ()) -> N
         put(out, WAKE_CALL, thumb_bl(WAKE_CALL, STOCK_RESUME), thumb_bl(WAKE_CALL, wake & ~1))
     if gesture:
         put(out, GESTURE_LITERAL, struct.pack("<I", STOCK_GESTURE), struct.pack("<I", gesture))
+        if version >= 27:
+            put(out, GESTURE_PATH[0], struct.pack("<I", GESTURE_PATH[1]), struct.pack("<I", gestures[3]))
     if push:
         put(out, PUSH_JUMP_CALL, thumb_bl(PUSH_JUMP_CALL, STOCK_JUMP), thumb_bl(PUSH_JUMP_CALL, push & ~1))
     if pop:
@@ -1085,10 +1162,11 @@ def _check_proc_types(app: bytearray, stub: bytes, table: int) -> None:
 
 
 def patch_wp3(app: bytes, stub: bytes, *, label: str | None = None, drop_views: tuple[str, ...] = (),
-              keep_widgets: tuple[int, ...] | None = None, res_e_version: int | None = None) -> bytes:
+              keep_widgets: tuple[int, ...] | None = None, res_e_version: int | None = None,
+              loader: bytes | None = None) -> bytes:
     """Watch 3 Pro: appends firmwares/fmc/wp3-stub and points the GUARD_WP3 calls at it; a version 2 stub also gets the
     WP3_APPLIST slots and a view-table record for WP3_VIEW_ID (add_stub_wp3). label: add_label after the stub.
-    drop_views, keep_widgets, res_e_version: as in `patch`, with Ember's stub."""
+    drop_views, keep_widgets, res_e_version: as in `patch`, with Ember's stub; loader: as in `patch`."""
     if not hashlib.sha256(app).hexdigest().startswith(WP3_STOCK_SHA256_PREFIX):
         raise ValueError("not the stock jx402_08 1.0.1.77 app.bin (sha256 mismatch)")
     out = bytearray(app)
@@ -1097,6 +1175,8 @@ def patch_wp3(app: bytes, stub: bytes, *, label: str | None = None, drop_views: 
         set_res_e_version(out, res_e_version)
     if label:
         add_label(out, app, label)
+    if loader is not None:
+        add_loader(out, loader, "wp3")
     fix_acth(out)
     check_acth(out)
     return bytes(out)
@@ -1202,7 +1282,12 @@ def add_stub_wp3(out: bytearray, stub: bytes, drop_views: tuple[str, ...] = (),
                 dropped.add(name)
         if unknown := set(drop_views) - dropped:
             raise ValueError(f"no stock view(s) {sorted(unknown)}")
+        if len(ember) > 11:  # header 0x13: setlist_view's layout gets the "Hidden apps" row
+            put(out, WP3_SETTINGS_DESC + 0xC, struct.pack("<I", WP3_SETTINGS_LAYOUT_STOCK),
+                struct.pack("<I", ember[11]))
         for (at, stock), hook in ((WP3_CARDS_READ, cards_read), (WP3_FONT_OPEN, font_open), (WP3_SLOT_FRAME, slot_frame)):
+            put(out, at, thumb_bl(at, stock), thumb_bl(at, hook & ~1))
+        for (at, stock), hook in zip((WP3_FACE_COLOR,), ember[10:]):
             put(out, at, thumb_bl(at, stock), thumb_bl(at, hook & ~1))
         for at in WP3_POST_CALLS:
             put(out, at, thumb_bl(at, WP3_STOCK_POST), thumb_bl(at, post & ~1))
@@ -1226,6 +1311,15 @@ def add_emoji(out: bytearray, font: bytes) -> None:
     struct.pack_into("<I", out, STUB_OFFSET + STUB_HEADER_V13.size, APP_VBASE + len(out))
     out += emoji.rom(font)
     out += bytes(-len(out) % 4)
+
+
+def add_loader(out: bytearray, data: bytes, model: str) -> None:
+    """Appends the App Loader's package and its trailer {"WP2L", u32 size}. The stub (58, wp2-core bundled.rs) looks for
+    them at the image's very end, so nothing may follow."""
+    pkg = package.parse(data)
+    if pkg.kind != package.KIND_LOADER or pkg.model != model:
+        raise ValueError(f"not an App Loader for {model}")
+    out += bytes(-len(out) % 4) + data + bytes(-len(data) % 4) + struct.pack("<4sI", b"WP2L", len(data))
 
 
 def check_wp3_widget(stub: bytes, base: int, widget: int) -> None:

@@ -1,9 +1,9 @@
 //! Ember's charging screen: our own look in place of the stock charge msgbox (mid 0x106), after the Pixel
-//! Watch's — the time in two huge stacked rows, the day at the left and the month at the right, the bolt and
+//! Watch's â€” the time in two huge stacked rows, the day at the left and the month at the right, the bolt and
 //! the percent at the top, and the charge as an arc of the accent at the rim. Reached from `boxes` (fx.rs
 //! wp2_box) only while the charge box is the one open, so the stock keeps every other box, the buzz and the
 //! close. It fades in when it opens (no slide, no bolt pulse); a tap fades it out and closes the box, then
-//! opens the clock face — home, not a blank screen; while still charging a screen wake from off or a double
+//! opens the clock face â€” home, not a blank screen; while still charging a screen wake from off or a double
 //! press of the crown reopens the box and fades it back in. On ui_service; its state lives in ResFbHeap
 //! (like ongoing.rs) and is freed when the box closes for good (unplug).
 
@@ -29,7 +29,7 @@ const KEY: u32 = 0xD;
 const BOX_PRESENTER: usize = 0x100D_8A61;
 const NOTIFY_VIEW: u32 = 62;
 /// the stock msgbox close (update.rs reads it the same): closes the box, the view under it (the face,
-/// or whatever was up) comes back — a tap goes home, not to a blank screen
+/// or whatever was up) comes back â€” a tap goes home, not to a blank screen
 const MSGBOX_CLOSE: usize = 0x101B_9EF7;
 const MSGBOX_POPUP: usize = 0x101B_9EEF;
 /// the view-stack opener (stock.rs OPEN_VIEW): after the close, open the clock face explicitly
@@ -39,7 +39,7 @@ const INDICATOR: u32 = 0x2_0000;
 const KNOB: u32 = 0x3_0000;
 const CLICKABLE: u32 = 1 << 1;
 /// LVGL's hidden flag (activity.rs's hide): kept on every stock object from layout on, so the stock
-/// charging screen never shows — not under ours (faded in), not after a tap (faded out): the face is
+/// charging screen never shows â€” not under ours (faded in), not after a tap (faded out): the face is
 /// what is under the box, never the stock animation.
 const HIDDEN: u32 = 1;
 /// the arc's own opa is its indicator part's (docs/recon-lvgl.md inventory, prop 83)
@@ -94,7 +94,7 @@ struct State {
 // The one charge screen there can be; its State is in ResFbHeap and StubRam.charge points at it (the stub
 // has no writable statics).
 fn state() -> Option<&'static mut State> {
-    unsafe { (stub_ram().charge as *mut State).as_mut() }
+    unsafe { (stub_ram().vibration.charge as *mut State).as_mut() }
 }
 
 fn digits2(v: u8) -> [u8; 2] {
@@ -123,7 +123,7 @@ const WEEKDAYS: [&[u8]; 7] = [
 ];
 
 /// Center `o` on (x, y) of the panel by the stock align: it centers the object's box (a label's line
-/// box), and re-centers itself when the text changes width (1-digit hour, 100%) — an absolute pos set
+/// box), and re-centers itself when the text changes width (1-digit hour, 100%) â€” an absolute pos set
 /// once at layout would not.
 fn centered_on(o: Obj, x: i32, y: i32) {
     align(o, CENTER, x - MID, y - MID);
@@ -167,7 +167,7 @@ fn layout(scr: Obj) -> Obj {
 }
 
 /// Hide every stock object the presenter just made on `scr` (all of its children but our root), and keep
-/// them hidden: the stock charging animation must never show — ours covers the screen while shown, and
+/// them hidden: the stock charging animation must never show â€” ours covers the screen while shown, and
 /// the face is under the box while tapped away. The stock objects stay alive for its DELETE to free.
 fn hide_stock(scr: Obj, ours: Obj) {
     if scr.is_null() {
@@ -183,13 +183,13 @@ fn hide_stock(scr: Obj, ours: Obj) {
 }
 
 /// One fade step on the root: only its background's opa. The root's opa is NOT a group opacity in this
-/// build — setting it (or a label's bg_opa) paints the label's box solid. Children multiply against the
+/// build â€” setting it (or a label's bg_opa) paints the label's box solid. Children multiply against the
 /// parent's drawn alpha only through their own parts' opas, which are set per child below.
 extern "C" fn set_root_fade(o: Obj, v: i32) {
     style(o, LV_STYLE_BG_OPA, v.clamp(0, 255) as u32, 0);
 }
 
-/// A label's fade step: its text's opa only (shade.rs's set_text_opa — the proven setter).
+/// A label's fade step: its text's opa only (shade.rs's set_text_opa â€” the proven setter).
 extern "C" fn set_label_fade(o: Obj, v: i32) {
     style(o, LV_STYLE_TEXT_OPA, v.clamp(0, 255) as u32, 0);
 }
@@ -202,7 +202,7 @@ extern "C" fn set_arc_fade(o: Obj, v: i32) {
 }
 
 /// Fade the whole screen: the root's background and each child on its own part's opa, no slide, no pulse.
-/// shade::animate deletes any running anim on the setter and starts from `from`, applying it at once —
+/// shade::animate deletes any running anim on the setter and starts from `from`, applying it at once â€”
 /// so a fade-in really starts at 0, not at whatever the layout left behind.
 fn fade(root: Obj, from: i32, to: i32) {
     if root.is_null() {
@@ -216,7 +216,7 @@ fn fade(root: Obj, from: i32, to: i32) {
 }
 
 /// Park the layer at transparent before its first draw, so the fade-in's first frame is 0, not the
-/// layout's opaque default — the START call alone raced the first paint.
+/// layout's opaque default â€” the START call alone raced the first paint.
 fn park(root: Obj) {
     set_root_fade(root, 0);
     for i in 0..CHILDREN {
@@ -229,7 +229,7 @@ fn charging() -> bool {
     prop(PROP_BATTERY) >> 8 & 0xFF != 0
 }
 
-/// A tap on the screen: fade it out, then close the box for real — the view under it comes back, and we
+/// A tap on the screen: fade it out, then close the box for real â€” the view under it comes back, and we
 /// open the clock face on top of that, so the user lands home, not on a blank/off screen. The state stays
 /// (the charger is still in): a wake or double crown press reopens the box and fades it back in.
 extern "C" fn on_tap(_e: *mut u8) {
@@ -248,8 +248,8 @@ extern "C" fn on_tap(_e: *mut u8) {
 }
 
 /// Fade it back in (screen wake from off, or a double press of the crown, while still charging). The tap
-/// closed the box, so reopen it first — that brings view 62 (and our root, rebuilt by its LAYOUT if the
-/// stock dropped it) back on top of the face — then park transparent and fade in.
+/// closed the box, so reopen it first â€” that brings view 62 (and our root, rebuilt by its LAYOUT if the
+/// stock dropped it) back on top of the face â€” then park transparent and fade in.
 fn reshow(s: &mut State) {
     if s.hidden == 0 || s.root.is_null() || !charging() {
         return;
@@ -352,7 +352,7 @@ fn alloc_state() -> Option<&'static mut State> {
     unsafe {
         s.write(State { root: null_mut(), timer: null_mut(), hidden: 0, wake_seen: 0 });
     }
-    stub_ram().charge = s as u32;
+    stub_ram().vibration.charge = s as u32;
     state()
 }
 
@@ -365,7 +365,7 @@ fn teardown(s: &mut State) {
         stock!(LV_OBJ_DEL, fn(Obj))(s.root);
         s.root = null_mut();
     }
-    stub_ram().charge = 0;
+    stub_ram().vibration.charge = 0;
     free(s as *mut State);
 }
 
@@ -413,7 +413,7 @@ pub fn on_box_msg(msg: u32, data: *mut c_void, arg: *mut c_void) -> Option<i32> 
     match msg {
         LAYOUT if !data.is_null() => {
             // A fresh box in the same view: ours goes first (the old root is deleted, never leaked),
-            // then the new one is built below — a re-popup of a tapped-away screen rebuilds the same way.
+            // then the new one is built below â€” a re-popup of a tapped-away screen rebuilds the same way.
             if let Some(s) = state() {
                 teardown(s);
             }
@@ -458,7 +458,7 @@ pub fn on_box_msg(msg: u32, data: *mut c_void, arg: *mut c_void) -> Option<i32> 
         }
         KEY => {
             // A crown press while shown: the stock's own close (its callback closes the box, as stock
-            // does) — handling keys here skipped its msgbox_sem dance and the release saved+fauled.
+            // does) â€” handling keys here skipped its msgbox_sem dance and the release saved+fauled.
             // A crown press while tapped away is the wake path's business (key.rs / tick see it).
             let _ = (arg, KEY_CROWN_PRESS);
             None
